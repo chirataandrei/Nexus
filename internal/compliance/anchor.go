@@ -1,19 +1,9 @@
-// anchor.go makes the ledger resistant to a full rewrite.
-//
-// A bare hash chain proves records weren't edited *relative to each
-// other*, but whoever can write the file can recompute every hash from
-// the edit onward and the chain still verifies. Anchoring closes that: at
-// intervals the head of the chain (sequence + hash) is signed with an
-// Ed25519 key and appended to a separate anchors file (ideally on another
-// volume or shipped elsewhere — each anchor is also logged on stdout).
-// Rewriting history now changes hashes the signed anchors pin down, and
-// forging new anchors needs the anchor key, which is not in the ledger.
-//
-// What it does NOT cover: records appended after the last anchor (the
-// exposure window is the anchor interval), and an attacker who holds the
-// anchor key or can delete the anchors file together with the ledger.
-// See docs/THREAT_MODEL.md.
 package compliance
+
+// A hash chain alone doesn't stop someone who rewrites the whole file and
+// recomputes every hash. So every so often the chain head is signed with
+// a separate Ed25519 key and appended to an anchors file (and logged to
+// stdout). Records after the last anchor are only covered by the chain.
 
 import (
 	"bufio"
@@ -30,14 +20,12 @@ import (
 	"nexus-gateway/internal/keystore"
 )
 
-// Anchor is a signed commitment to the ledger's head at a point in time.
 type Anchor struct {
 	Seq       int64     `json:"seq"`
 	Hash      string    `json:"head_hash"`
 	Timestamp time.Time `json:"timestamp"`
-	// PrevAnchor is the SHA-256 of the previous anchor's signed message
-	// (genesisHash for the first), so anchors can't be removed from the
-	// middle of the file unnoticed.
+	// PrevAnchor is the digest of the previous anchor, so one can't be
+	// dropped from the middle.
 	PrevAnchor string `json:"prev_anchor"`
 	KID        string `json:"kid"`
 	Signature  string `json:"signature"` // base64 Ed25519 over message()
@@ -62,12 +50,9 @@ type anchorer struct {
 	prevDigest string
 }
 
-// EnableAnchoring turns on signed anchors for this chain. It first
-// verifies the existing anchors file against the ledger (using the
-// current key plus any retired public keys) and refuses to proceed if
-// they disagree — the ledger was rewritten or truncated since the last
-// run. every is the number of records between automatic anchors (0 =
-// only on Anchor/Close, e.g. from a timer).
+// EnableAnchoring checks the existing anchors against the ledger and
+// fails if they disagree. every is the number of records between
+// anchors; 0 means only on Anchor and Close.
 func (c *Chain) EnableAnchoring(anchorPath string, priv ed25519.PrivateKey, retired keystore.PublicKeySet, every int) error {
 	keys := keystore.PublicKeySet{}
 	for k, v := range retired {
@@ -77,7 +62,7 @@ func (c *Chain) EnableAnchoring(anchorPath string, priv ed25519.PrivateKey, reti
 
 	anchors, err := VerifyAnchors(c.path, anchorPath, keys)
 	if err != nil {
-		return fmt.Errorf("compliance: anchor check failed — the ledger no longer matches its signed anchors: %w", err)
+		return fmt.Errorf("compliance: ledger does not match its signed anchors: %w", err)
 	}
 	a := &anchorer{
 		path:       anchorPath,
@@ -96,8 +81,8 @@ func (c *Chain) EnableAnchoring(anchorPath string, priv ed25519.PrivateKey, reti
 	return nil
 }
 
-// Anchor signs and stores the current head if records were appended
-// since the last anchor. Safe to call from a timer.
+// Anchor signs the current head if anything was appended since the last
+// anchor.
 func (c *Chain) Anchor() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -109,7 +94,7 @@ func (c *Chain) anchorLocked() error {
 	if a == nil || c.seq == 0 || c.seq == a.lastSeq {
 		return nil
 	}
-	// An anchor must never vouch for records that are not on disk yet.
+	// Never vouch for records that aren't on disk yet.
 	if err := c.file.Sync(); err != nil {
 		return fmt.Errorf("compliance: cannot sync ledger before anchoring: %w", err)
 	}
@@ -133,13 +118,12 @@ func (c *Chain) anchorLocked() error {
 	}
 
 	a.lastSeq, a.prevDigest = an.Seq, an.digest()
-	// Also leave a copy in the operational log stream, which is usually
-	// shipped off-box: a second place an attacker would have to rewrite.
+	// A second copy in the log stream, which usually leaves the box.
 	slog.Info("nexus.compliance.anchor", "event", "ledger_anchored", "seq", an.Seq, "head_hash", an.Hash, "kid", an.KID)
 	return nil
 }
 
-// ReadAnchors parses an anchors file. A missing file yields no anchors.
+// ReadAnchors returns no anchors and no error for a missing file.
 func ReadAnchors(path string) ([]Anchor, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -165,10 +149,8 @@ func ReadAnchors(path string) ([]Anchor, error) {
 	return out, sc.Err()
 }
 
-// VerifyAnchors checks every anchor in anchorPath: its signature (by
-// kid, against keys), its link to the previous anchor, and that the
-// ledger at path has exactly the anchored hash at the anchored sequence.
-// It returns the verified anchors.
+// VerifyAnchors checks each anchor's signature and link to the previous
+// one, then that the ledger has the anchored hash at each anchored seq.
 func VerifyAnchors(ledgerPath, anchorPath string, keys keystore.PublicKeySet) ([]Anchor, error) {
 	anchors, err := ReadAnchors(anchorPath)
 	if err != nil {
@@ -191,7 +173,7 @@ func VerifyAnchors(ledgerPath, anchorPath string, keys keystore.PublicKeySet) ([
 			return nil, fmt.Errorf("anchor %d (seq %d) has an invalid signature", i+1, a.Seq)
 		}
 		if a.PrevAnchor != prev {
-			return nil, fmt.Errorf("anchor %d (seq %d) does not link to the previous anchor — an anchor was removed or reordered", i+1, a.Seq)
+			return nil, fmt.Errorf("anchor %d (seq %d) does not link to the previous anchor", i+1, a.Seq)
 		}
 		if a.Seq <= lastSeq {
 			return nil, fmt.Errorf("anchor %d has non-increasing sequence %d", i+1, a.Seq)
@@ -221,7 +203,7 @@ func VerifyAnchors(ledgerPath, anchorPath string, keys keystore.PublicKeySet) ([
 		seq++
 		if h, ok := want[seq]; ok {
 			if h != rec.Hash {
-				return nil, fmt.Errorf("ledger record %d does not match its signed anchor — history was rewritten", seq)
+				return nil, fmt.Errorf("ledger record %d does not match its signed anchor", seq)
 			}
 			delete(want, seq)
 		}
@@ -230,7 +212,7 @@ func VerifyAnchors(ledgerPath, anchorPath string, keys keystore.PublicKeySet) ([
 		return nil, err
 	}
 	if len(want) > 0 {
-		return nil, fmt.Errorf("ledger has %d records but was anchored up to seq %d — records were truncated", seq, lastSeq)
+		return nil, fmt.Errorf("ledger has %d records but was anchored up to seq %d (truncated)", seq, lastSeq)
 	}
 	return anchors, nil
 }

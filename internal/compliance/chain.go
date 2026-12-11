@@ -1,13 +1,6 @@
-// Package compliance implements Nexus Trust Protocol's compliance
-// ledger: a chain of tamper-evident records (each record contains the
-// hash of the previous one, like a local mini-blockchain), written
-// strictly by appending (write-once / append-only), meant to satisfy
-// the traceability requirements of Article 12 of the EU AI Act.
-//
-// chain.go contains the core mechanism: Append, on-disk persistence,
-// and VerifyChain — the integrity check an auditor, or the gateway
-// itself (at startup), can run to detect any retroactive tampering with
-// the history.
+// Package compliance is the audit ledger: an append-only JSONL file in
+// which every record carries the hash of the previous one (EU AI Act,
+// Article 12), plus the kill switch built on top of it.
 package compliance
 
 import (
@@ -24,40 +17,27 @@ import (
 	"time"
 )
 
-// genesisHash is the "previous hash" of the chain's first record — a
-// fixed, public value with no secret meaning; its only role is to give
-// every record (including the first one) a well-defined prev_hash, so
-// the chain can be verified from the start.
+// genesisHash is the prev_hash of the first record.
 const genesisHash = "nexus-trust-protocol-compliance-genesis-2026"
 
-// Record is a single entry in the compliance chain.
 type Record struct {
 	Sequence  int64     `json:"seq"`
 	Timestamp time.Time `json:"timestamp"`
 	Event     string    `json:"event"` // request_received | response_returned | request_rejected | agent_suspended | agent_resumed
 
-	// ClaimedAgentID is the (unsafe) header declared by the client;
-	// VerifiedAgentID is the cryptographically confirmed identity.
-	// Keeping them separate makes any discrepancy visible — a useful
-	// signal for an auditor or an anomaly-detection system.
+	// ClaimedAgentID comes from an unauthenticated header; VerifiedAgentID
+	// from the token. Both are kept so a mismatch shows up.
 	ClaimedAgentID  string `json:"claimed_agent_id,omitempty"`
 	VerifiedAgentID string `json:"verified_agent_id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
 	SPIFFEID        string `json:"spiffe_id,omitempty"`
-	// JTI is the unique ID of the token used (or revoked) — lets an
-	// auditor tie requests to a token, and an operator revoke it.
-	JTI string `json:"jti,omitempty"`
+	JTI             string `json:"jti,omitempty"`
+	UpstreamName    string `json:"upstream_name,omitempty"`
+	Tool            string `json:"tool,omitempty"` // the JSON-RPC/MCP method called, if any
+	HTTPMethod      string `json:"http_method,omitempty"`
+	Path            string `json:"path,omitempty"`
 
-	UpstreamName string `json:"upstream_name,omitempty"`
-	Tool         string `json:"tool,omitempty"` // the JSON-RPC/MCP method called, if any
-	HTTPMethod   string `json:"http_method,omitempty"`
-	Path         string `json:"path,omitempty"`
-
-	// PromptSHA256 is the full request body's digest — always kept,
-	// regardless of truncation, as proof of integrity. PromptExcerpt is
-	// a (possibly truncated) copy of the content, useful for direct
-	// human audit; PromptTruncated explicitly marks whether the excerpt
-	// doesn't represent the full prompt.
+	// PromptSHA256 covers the whole body; PromptExcerpt may be truncated.
 	PromptSHA256     string `json:"prompt_sha256,omitempty"`
 	PromptExcerpt    string `json:"prompt_excerpt,omitempty"`
 	PromptTruncated  bool   `json:"prompt_truncated,omitempty"`
@@ -70,8 +50,7 @@ type Record struct {
 
 	CumulativeSpendUSDToday float64 `json:"cumulative_spend_usd_today,omitempty"`
 
-	// Operator/SuspensionReason are populated only for kill-switch events
-	// (agent_suspended/agent_resumed) — see suspension.go.
+	// Only set on kill-switch events.
 	Operator         string `json:"operator,omitempty"`
 	SuspensionReason string `json:"suspension_reason,omitempty"`
 
@@ -79,19 +58,16 @@ type Record struct {
 	Hash     string `json:"hash"`
 }
 
-// Chain is the compliance ledger persisted to disk.
 type Chain struct {
-	mu              sync.Mutex
-	file            *os.File
-	path            string
-	lastHash        string
-	seq             int64
-	retentionMonths int
-	anchor          *anchorer // nil until EnableAnchoring
+	mu       sync.Mutex
+	file     *os.File
+	path     string
+	lastHash string
+	seq      int64
+	anchor   *anchorer // nil until EnableAnchoring
 
-	// Group commit. Records are written under mu (which fixes their order
-	// in the chain); durability is a separate step shared by every writer
-	// that is waiting at the same moment. See waitDurable.
+	// Group commit: records are written in order under mu, then every
+	// writer waiting at that moment shares one fsync. See waitDurable.
 	written  atomic.Int64 // highest seq written to the file (maybe not yet synced)
 	syncMu   sync.Mutex   // guards the fields below; never held while taking mu
 	syncCond *sync.Cond
@@ -100,25 +76,17 @@ type Chain struct {
 	syncErr  error // first fsync failure; the chain refuses writes after it
 }
 
-// OpenChain opens (or creates) the chain file at path. If the file
-// already exists, its integrity is verified BEFORE allowing new writes
-// — a corrupted or retroactively modified chain makes OpenChain return
-// an error, causing the gateway to refuse startup (fail-closed) instead
-// of silently continuing past a compliance violation that already
-// happened.
-//
-// retentionMonths is the declared retention policy (informational —
-// stored as configuration metadata, not enforced through automatic
-// deletion at this stage); the caller (config.Validate) must guarantee
-// retentionMonths >= 6, per Article 12.
+// OpenChain opens or creates the ledger at path. An existing file is
+// verified first, and any break in it is an error. Retention is only
+// checked here, nothing is purged.
 func OpenChain(path string, retentionMonths int) (*Chain, error) {
 	if retentionMonths < 6 {
-		return nil, fmt.Errorf("compliance: the minimum retention required by Article 12 is 6 months, got %d", retentionMonths)
+		return nil, fmt.Errorf("compliance: retention must be at least 6 months, got %d", retentionMonths)
 	}
 
 	lastSeq, lastHash, err := scanChain(path)
 	if err != nil {
-		return nil, fmt.Errorf("compliance: chain %s failed its startup integrity check — possible unauthorized modification: %w", path, err)
+		return nil, fmt.Errorf("compliance: chain %s failed verification: %w", path, err)
 	}
 
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -127,40 +95,29 @@ func OpenChain(path string, retentionMonths int) (*Chain, error) {
 	}
 
 	c := &Chain{
-		file:            f,
-		path:            path,
-		lastHash:        lastHash,
-		seq:             lastSeq,
-		retentionMonths: retentionMonths,
-		synced:          lastSeq, // whatever was on disk at startup
+		file:     f,
+		path:     path,
+		lastHash: lastHash,
+		seq:      lastSeq,
+		synced:   lastSeq,
 	}
 	c.syncCond = sync.NewCond(&c.syncMu)
 	c.written.Store(lastSeq)
 	return c, nil
 }
 
-// Close closes the chain's backing file.
+// Close writes a final anchor and closes the file.
 func (c *Chain) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.anchorLocked(); err != nil { // final anchor on clean shutdown
+	if err := c.anchorLocked(); err != nil {
 		slog.Error("nexus.compliance.anchor_failed", "event", "anchor_failed", "error", err.Error())
 	}
 	return c.file.Close()
 }
 
-// RetentionMonths returns the declared retention policy.
-func (c *Chain) RetentionMonths() int { return c.retentionMonths }
-
-// Append adds a new record to the chain, automatically filling in
-// Sequence, Timestamp, PrevHash, and Hash. It returns only once the
-// record is durable on disk (fsync) — a compliance record reported as
-// saved must actually be saved.
-//
-// Concurrent appends share fsyncs (group commit): each record is written
-// in chain order under the lock, then every writer waiting at that moment
-// is covered by a single fsync. The guarantee per call is unchanged; only
-// the number of fsyncs per record drops under load.
+// Append fills in Sequence, Timestamp, PrevHash and Hash, writes the
+// record and returns once it has been fsynced.
 func (c *Chain) Append(rec Record) (Record, error) {
 	c.mu.Lock()
 
@@ -172,8 +129,8 @@ func (c *Chain) Append(rec Record) (Record, error) {
 		return rec, fmt.Errorf("compliance: chain %s is closed to writes after an earlier fsync failure (restart to re-verify it): %w", c.path, failed)
 	}
 
-	// seq and lastHash only advance once the record is written, so a
-	// failed write leaves no gap that would later break the chain.
+	// seq and lastHash only move after a successful write, so a failed
+	// write leaves no gap.
 	rec.Sequence = c.seq + 1
 	if rec.Timestamp.IsZero() {
 		rec.Timestamp = time.Now().UTC()
@@ -215,14 +172,12 @@ func (c *Chain) Append(rec Record) (Record, error) {
 	return rec, nil
 }
 
-// waitDurable blocks until record seq is on disk. The first waiter
-// becomes the leader and fsyncs everything written so far; the others
-// sleep and are released when that fsync covers them. Writers that arrive
+// waitDurable blocks until record seq is on disk. The first waiter fsyncs
+// everything written so far; the rest wait for it. Writers arriving
 // during an fsync form the next batch.
 //
-// If fsync fails the records in flight may or may not be durable, and
-// the chain cannot tell which, so it refuses further writes; a restart
-// re-verifies the file.
+// After a failed fsync we can't know which records made it, so the chain
+// refuses further writes until a restart re-verifies the file.
 func (c *Chain) waitDurable(seq int64) error {
 	c.syncMu.Lock()
 	defer c.syncMu.Unlock()
@@ -238,7 +193,7 @@ func (c *Chain) waitDurable(seq int64) error {
 			continue
 		}
 		c.syncing = true
-		target := c.written.Load() // everything up to here is already written
+		target := c.written.Load()
 		c.syncMu.Unlock()
 		err := c.file.Sync()
 		c.syncMu.Lock()
@@ -252,9 +207,8 @@ func (c *Chain) waitDurable(seq int64) error {
 	}
 }
 
-// computeHash computes a record's hash from its content (with Hash
-// cleared) and the already-established PrevHash — any change to any
-// field, or to its position in the chain, changes this hash.
+// computeHash hashes the record with Hash cleared. PrevHash is included,
+// so the hash also depends on the record's position.
 func computeHash(rec Record) string {
 	rec.Hash = ""
 	b, _ := json.Marshal(rec)
@@ -262,18 +216,13 @@ func computeHash(rec Record) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// VerifyChain re-checks the integrity of an on-disk chain from the
-// start, recomputing every hash and confirming the PrevHash linkage.
-// Returns the number of records successfully verified; if the chain is
-// broken, it returns the error along with the sequence at which the
-// problem was detected.
+// VerifyChain re-checks every hash and link in the file. On error the
+// count is the sequence where the chain broke.
 func VerifyChain(path string) (validRecords int64, err error) {
 	validRecords, _, err = scanChain(path)
 	return validRecords, err
 }
 
-// scanChain is the shared implementation for OpenChain (startup check)
-// and VerifyChain (on-demand check, e.g. from an admin API).
 func scanChain(path string) (lastSeq int64, lastHash string, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -301,14 +250,14 @@ func scanChain(path string) (lastSeq int64, lastHash string, err error) {
 
 		seq++
 		if rec.Sequence != seq {
-			return seq, "", fmt.Errorf("unexpected sequence at line %d (rec.seq=%d) — possible deletion/reordering", seq, rec.Sequence)
+			return seq, "", fmt.Errorf("unexpected sequence at line %d (rec.seq=%d): records deleted or reordered", seq, rec.Sequence)
 		}
 		if rec.PrevHash != expectedPrev {
-			return seq, "", fmt.Errorf("invalid prev_hash at sequence %d — the chain has been modified", seq)
+			return seq, "", fmt.Errorf("invalid prev_hash at sequence %d", seq)
 		}
 		want := computeHash(rec)
 		if want != rec.Hash {
-			return seq, "", fmt.Errorf("invalid hash at sequence %d — the record's content has been modified", seq)
+			return seq, "", fmt.Errorf("invalid hash at sequence %d: record was modified", seq)
 		}
 		expectedPrev = rec.Hash
 	}

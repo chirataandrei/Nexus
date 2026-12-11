@@ -24,7 +24,6 @@ import (
 	"nexus-gateway/internal/compliance"
 	"nexus-gateway/internal/config"
 	"nexus-gateway/internal/finops"
-	"nexus-gateway/internal/logging"
 	"nexus-gateway/internal/parser"
 	"nexus-gateway/internal/proxy"
 )
@@ -130,7 +129,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer chain.Close()
-	ledgerAudit := logging.Fanout(compliance.NewSink(chain, nil, 4096))
+	ledgerAudit := compliance.NewSink(chain, nil, 4096)
 	withLedger, _ := proxy.NewServer(cfg, fixedAgent{}, finops.NewEnforcer(policies, ledger), finops.NewRecorder(ledger), ledgerAudit)
 	gwLedger := httptest.NewServer(withLedger.Handler())
 	defer gwLedger.Close()

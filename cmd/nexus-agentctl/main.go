@@ -1,6 +1,5 @@
-// The nexus-agentctl command is a development utility for generating
-// new entries in configs/agents.json: it computes secret_hash without
-// this program ever writing the plaintext secret to disk.
+// Command nexus-agentctl prints entries for configs/agents.json, admin
+// tokens and public keys. It never writes a secret to disk.
 package main
 
 import (
@@ -20,7 +19,7 @@ import (
 
 func main() {
 	agentID := flag.String("agent-id", "", "the agent's ID (required)")
-	secret := flag.String("secret", "", "the bootstrap secret, in plaintext — used only to compute the hash (required)")
+	secret := flag.String("secret", "", "the agent's bootstrap secret; only used to compute the hash")
 	scopes := flag.String("scopes", "", "comma-separated list of allowed scopes, e.g.: llm:openai:invoke,tools:internal:invoke")
 	maxTTL := flag.Int("max-ttl-seconds", 0, "optional max TTL for this agent's tokens (0 = use the registry's default_max_ttl_seconds)")
 	genAdmin := flag.Bool("gen-admin-token", false, "generate an admin token and print it with its admin_token_sha256 for config.json")
@@ -38,6 +37,11 @@ func main() {
 		return
 	}
 	if *showPub != "" {
+		// Stat first: LoadOrCreate would silently make a new key.
+		if _, err := os.Stat(*showPub); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
 		priv, _, err := keystore.LoadOrCreate(*showPub)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
@@ -61,12 +65,9 @@ func main() {
 	}
 
 	var scopeList []string
-	if strings.TrimSpace(*scopes) != "" {
-		for _, s := range strings.Split(*scopes, ",") {
-			s = strings.TrimSpace(s)
-			if s != "" {
-				scopeList = append(scopeList, s)
-			}
+	for _, s := range strings.Split(*scopes, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			scopeList = append(scopeList, s)
 		}
 	}
 
@@ -85,5 +86,5 @@ func main() {
 
 	fmt.Println("// Add this entry to the \"agents\" list in configs/agents.json:")
 	fmt.Println(string(out))
-	fmt.Fprintln(os.Stderr, "\nNote: the plaintext secret is NOT saved anywhere by this program — keep it separately and distribute it to the agent through a secure channel.")
+	fmt.Fprintln(os.Stderr, "\nThe secret itself isn't saved anywhere. Hand it to the agent over a secure channel.")
 }

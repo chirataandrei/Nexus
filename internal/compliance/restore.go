@@ -1,11 +1,3 @@
-// restore.go rebuilds the security state that must survive a restart
-// (the kill-switch list and revoked tokens) from the ledger itself.
-//
-// Every suspend, resume and revoke is already an append-only, hash-chained
-// record, so the ledger is the durable source of truth: replaying it in
-// order gives the same state the gateway had before it stopped. Because
-// OpenChain verifies the chain first, an attacker cannot erase a
-// suspension from the file without breaking startup.
 package compliance
 
 import (
@@ -16,23 +8,19 @@ import (
 	"time"
 )
 
-// TokenRestorer is what RestoreState needs from the identity package's
-// revocation list (an interface, so compliance doesn't import identity).
-// RestoreRevoked must ignore a revocation old enough that the token has
-// expired anyway.
+// TokenRestorer is implemented by identity.RevocationList.
 type TokenRestorer interface {
 	RestoreRevoked(jti string, revokedAt time.Time)
 }
 
-// RestoreSummary says what a replay found, for the startup log.
 type RestoreSummary struct {
-	Suspended int // agents suspended after replay
+	Suspended int // agents still suspended after replay
 	Revoked   int // token_revoked records replayed
 }
 
-// RestoreState replays the ledger at path into the suspension registry
-// and the revocation list. A missing ledger restores nothing. Call it
-// after OpenChain succeeded, before serving traffic.
+// RestoreState replays suspend/resume/revoke records from the ledger so
+// the kill switch survives a restart. Call it after OpenChain has
+// verified the file.
 func RestoreState(path string, susp *SuspensionRegistry, rev TokenRestorer) (RestoreSummary, error) {
 	var sum RestoreSummary
 	f, err := os.Open(path)

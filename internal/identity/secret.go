@@ -1,16 +1,9 @@
-// secret.go hashes and verifies agents' bootstrap secrets.
-//
-// Format: "pbkdf2-sha256$<iterations>$<salt>$<hash>" (salt and hash are
-// base64url, no padding). PBKDF2-HMAC-SHA256 is used because it can be
-// built from the standard library alone (the project has no external
-// dependencies); a random 16-byte salt per secret defeats precomputed
-// tables, and the iteration count makes each guess expensive for an
-// attacker who steals agents.json.
-//
-// The older format — a bare hex sha256("<agent_id>:<secret>") — is still
-// accepted so existing registries keep working, but it is fast to brute
-// force; LoadRegistry logs a warning for every such entry.
 package identity
+
+// Bootstrap secrets are stored as "pbkdf2-sha256$<iter>$<salt>$<hash>"
+// (base64url, no padding). PBKDF2 is written out here because x/crypto
+// would be the project's only dependency. The old bare hex
+// sha256("<agent_id>:<secret>") format still loads, with a warning.
 
 import (
 	"crypto/hmac"
@@ -30,13 +23,11 @@ const (
 	secretHashPrefix = "pbkdf2-sha256$"
 	saltBytes        = 16
 	hashBytes        = 32
-	// maxHashIterations bounds the cost a (possibly attacker-edited)
-	// stored hash can impose on an authentication attempt.
+	// Caps the work an edited agents.json can force per login attempt.
 	maxHashIterations = 10_000_000
 )
 
-// hashIterations is the cost used for new hashes. A variable so tests
-// can lower it; 600k follows OWASP's guidance for PBKDF2-HMAC-SHA256.
+// 600k is OWASP's figure for PBKDF2-HMAC-SHA256. Tests lower it.
 var hashIterations = 600_000
 
 func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
@@ -63,9 +54,8 @@ func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
 	return out[:keyLen]
 }
 
-// HashSecret returns the stored form of an agent's bootstrap secret,
-// with a fresh random salt. The agent ID is mixed into the password so a
-// hash can't be moved to another agent's entry.
+// HashSecret mixes the agent ID into the password so a hash can't be
+// copied to another agent's entry.
 func HashSecret(agentID, secret string) string {
 	salt := make([]byte, saltBytes)
 	if _, err := rand.Read(salt); err != nil {
@@ -80,7 +70,6 @@ func encodeHash(iter int, salt, sum []byte) string {
 		base64.RawURLEncoding.EncodeToString(sum)
 }
 
-// legacyHashSecret is the pre-PBKDF2 format.
 func legacyHashSecret(agentID, secret string) string {
 	sum := sha256.Sum256([]byte(agentID + ":" + secret))
 	return hex.EncodeToString(sum[:])
@@ -88,8 +77,6 @@ func legacyHashSecret(agentID, secret string) string {
 
 func isLegacyHash(stored string) bool { return !strings.HasPrefix(stored, secretHashPrefix) }
 
-// verifySecret checks (agentID, secret) against a stored hash in constant
-// time with respect to the secret.
 func verifySecret(agentID, secret, stored string) bool {
 	if isLegacyHash(stored) {
 		return subtle.ConstantTimeCompare([]byte(legacyHashSecret(agentID, secret)), []byte(stored)) == 1
@@ -120,6 +107,5 @@ func decodeHash(stored string) (iter int, salt, sum []byte, err error) {
 	return iter, salt, sum, nil
 }
 
-// dummyHash is verified against when the agent doesn't exist, so an
-// unknown agent costs the same time as a wrong secret.
+// dummyHash is checked for unknown agents (see Registry.Authenticate).
 var dummyHash = HashSecret("nexus-dummy-agent", "nexus-dummy-secret")

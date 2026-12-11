@@ -96,7 +96,7 @@ func TestAnchors_CompleteRewriteIsDetected(t *testing.T) {
 			r.Reason = "history rewritten"
 		}
 	})
-	// The bare chain is fooled — this is the weakness anchoring fixes.
+	// The bare chain is fooled; this is what anchoring fixes.
 	if _, err := VerifyChain(e.ledger); err != nil {
 		t.Fatalf("test setup: a consistent rewrite should pass VerifyChain, got %v", err)
 	}

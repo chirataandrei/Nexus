@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -25,8 +26,8 @@ func TestSuspendHandler_SuspendsAndLogsToChain(t *testing.T) {
 	chain := newTestChain(t)
 	handler := SuspendHandler(registry, chain)
 
-	payload, _ := json.Marshal(suspendRequest{AgentID: "agent-1", Reason: "hallucination detected", Operator: "andrei"})
-	req := httptest.NewRequest(http.MethodPost, "/nexus/control/suspend", bytes.NewReader(payload))
+	payload := `{"agent_id":"agent-1","reason":"hallucination detected","operator":"andrei"}`
+	req := httptest.NewRequest(http.MethodPost, "/nexus/control/suspend", strings.NewReader(payload))
 	rec := httptest.NewRecorder()
 	handler(rec, req)
 
@@ -59,8 +60,8 @@ func TestResumeHandler_ResumesAndLogsToChain(t *testing.T) {
 	chain := newTestChain(t)
 	handler := ResumeHandler(registry, chain)
 
-	payload, _ := json.Marshal(resumeRequest{AgentID: "agent-1", Operator: "andrei"})
-	req := httptest.NewRequest(http.MethodPost, "/nexus/control/resume", bytes.NewReader(payload))
+	payload := `{"agent_id":"agent-1","operator":"andrei"}`
+	req := httptest.NewRequest(http.MethodPost, "/nexus/control/resume", strings.NewReader(payload))
 	rec := httptest.NewRecorder()
 	handler(rec, req)
 

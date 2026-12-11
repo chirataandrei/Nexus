@@ -1,7 +1,5 @@
-// Package keystore persists Ed25519 signing keys on disk and derives a
-// stable key ID (kid) from the public key, so a key survives restarts
-// and can be rotated: tokens and ledger anchors carry the kid of the key
-// that signed them, and verifiers look the matching public key up.
+// Package keystore stores Ed25519 keys on disk and derives a kid from the
+// public key, so tokens and anchors can name the key that signed them.
 package keystore
 
 import (
@@ -17,8 +15,7 @@ import (
 	"path/filepath"
 )
 
-// KeyID returns the kid for a public key: the first 16 hex characters of
-// its SHA-256 digest.
+// KeyID is the first 8 bytes of SHA-256(pub), in hex.
 func KeyID(pub ed25519.PublicKey) string {
 	sum := sha256.Sum256(pub)
 	return hex.EncodeToString(sum[:8])
@@ -26,12 +23,11 @@ func KeyID(pub ed25519.PublicKey) string {
 
 type keyFile struct {
 	KID        string `json:"kid"`
-	PrivateKey string `json:"private_key"` // base64 (std) of the 64-byte Ed25519 private key
+	PrivateKey string `json:"private_key"` // std base64
 }
 
-// LoadOrCreate reads the key at path, or generates and stores a new one
-// (mode 0600, created atomically) if the file doesn't exist. The second
-// return value reports whether a key was created.
+// LoadOrCreate reads the key at path, or creates one (mode 0600) if the
+// file doesn't exist.
 func LoadOrCreate(path string) (priv ed25519.PrivateKey, created bool, err error) {
 	raw, err := os.ReadFile(path)
 	if err == nil {
@@ -63,7 +59,7 @@ func parse(raw []byte) (ed25519.PrivateKey, error) {
 	}
 	priv := ed25519.PrivateKey(b)
 	if want := KeyID(priv.Public().(ed25519.PublicKey)); f.KID != want {
-		return nil, fmt.Errorf("keystore: kid %q does not match the key (%q) — file was edited", f.KID, want)
+		return nil, fmt.Errorf("keystore: kid %q does not match the key (%q)", f.KID, want)
 	}
 	return priv, nil
 }
@@ -95,16 +91,14 @@ func write(path string, priv ed25519.PrivateKey) error {
 	return f.Close()
 }
 
-// PublicKeySet maps kid -> public key. It is what verifiers use during
-// rotation: the current key plus any retired keys still allowed to verify
-// tokens/anchors issued before the rotation.
+// PublicKeySet maps kid to public key: the current key plus retired ones
+// still accepted after a rotation.
 type PublicKeySet map[string]ed25519.PublicKey
 
-// Add registers a public key under its derived kid.
 func (s PublicKeySet) Add(pub ed25519.PublicKey) { s[KeyID(pub)] = pub }
 
-// LoadPublicKeys reads a JSON file {"<kid>": "<base64 public key>"} of
-// retired public keys. A missing path ("") yields an empty set.
+// LoadPublicKeys reads {"<kid>": "<base64 public key>"}. An empty path
+// gives an empty set.
 func LoadPublicKeys(path string) (PublicKeySet, error) {
 	set := PublicKeySet{}
 	if path == "" {

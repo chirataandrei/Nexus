@@ -382,9 +382,8 @@ func TestServer_FailClosedAuditRefusesBeforeForwarding(t *testing.T) {
 	}
 }
 
-// Streamed (SSE) responses must reach the client as they are produced, not
-// when the upstream finally closes — MCP's Streamable HTTP and LLM
-// streaming both depend on it — and their usage must still be metered.
+// SSE responses must reach the client as they're produced, not when the
+// upstream closes, and their usage must still be metered.
 func TestServer_StreamsSSEWithoutBufferingAndMetersUsage(t *testing.T) {
 	release := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

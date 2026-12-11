@@ -1,9 +1,7 @@
-// control_handler.go exposes the "kill switch" admin API (Article 14 —
-// human oversight) and an endpoint to verify the compliance chain's
-// integrity. Every suspend/resume action is, in turn, written to the
-// WORM chain — an operator can't suspend an agent "quietly": the
-// action itself becomes a permanent record.
 package compliance
+
+// Operator endpoints: suspend/resume an agent, revoke a token, verify the
+// ledger. Each action is itself written to the ledger.
 
 import (
 	"encoding/json"
@@ -16,27 +14,52 @@ import (
 
 const maxControlRequestBytes = 1 << 16
 
-type suspendRequest struct {
-	AgentID  string `json:"agent_id"`
-	Reason   string `json:"reason"`
-	Operator string `json:"operator,omitempty"`
+// decodePost rejects non-POST requests and decodes the JSON body into v.
+func decodePost(w http.ResponseWriter, r *http.Request, v any) bool {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed, use POST", http.StatusMethodNotAllowed)
+		return false
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxControlRequestBytes)).Decode(v); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
-type resumeRequest struct {
-	AgentID  string `json:"agent_id"`
-	Operator string `json:"operator,omitempty"`
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
 }
 
-// SuspendHandler exposes POST /nexus/control/suspend.
+// appendControl writes an operator action to the ledger and reports
+// whether it was persisted.
+func appendControl(chain *Chain, rec Record) bool {
+	if _, err := chain.Append(rec); err != nil {
+		slog.Error("nexus.compliance.chain_write_failed", "event", "chain_write_failed", "context", rec.Event, "error", err.Error())
+		return false
+	}
+	return true
+}
+
+// notPersisted reports an action that is active in memory but missing
+// from the ledger, so it won't survive a restart.
+func notPersisted(w http.ResponseWriter, body map[string]any) {
+	body["persisted"] = false
+	body["error"] = "applied in memory but the ledger write failed; it will not survive a restart"
+	writeJSON(w, http.StatusInternalServerError, body)
+}
+
+// SuspendHandler serves POST /nexus/control/suspend.
 func SuspendHandler(registry *SuspensionRegistry, chain *Chain) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed, use POST", http.StatusMethodNotAllowed)
-			return
+		var req struct {
+			AgentID  string `json:"agent_id"`
+			Reason   string `json:"reason"`
+			Operator string `json:"operator,omitempty"`
 		}
-		var req suspendRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, maxControlRequestBytes)).Decode(&req); err != nil {
-			http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		if !decodePost(w, r, &req) {
 			return
 		}
 		if req.AgentID == "" || req.Reason == "" {
@@ -44,51 +67,33 @@ func SuspendHandler(registry *SuspensionRegistry, chain *Chain) http.HandlerFunc
 			return
 		}
 
+		// Suspend first: the agent is blocked even if the ledger write fails.
 		rec := registry.Suspend(req.AgentID, req.Reason, req.Operator)
-
-		persisted := true
-		if _, err := chain.Append(Record{
+		ok := appendControl(chain, Record{
 			Event:            "agent_suspended",
 			VerifiedAgentID:  req.AgentID,
 			Decision:         "suspended",
 			SuspensionReason: req.Reason,
 			Operator:         req.Operator,
-		}); err != nil {
-			persisted = false
-			slog.Error("nexus.compliance.chain_write_failed", "event", "chain_write_failed", "context", "agent_suspended", "error", err.Error())
-		}
+		})
+		slog.Warn("nexus.control.agent_suspended", "event", "agent_suspended", "agent_id", req.AgentID, "reason", req.Reason, "operator", req.Operator)
 
-		slog.Warn("nexus.control.agent_suspended",
-			"event", "agent_suspended",
-			"agent_id", req.AgentID,
-			"reason", req.Reason,
-			"operator", req.Operator,
-		)
-
-		w.Header().Set("Content-Type", "application/json")
-		if !persisted {
-			// The suspension is active now (security first), but it was not
-			// written to the ledger, so a restart would lose it. Tell the
-			// operator instead of reporting success.
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]any{"suspended": true, "persisted": false,
-				"error": "agent is suspended in memory but the ledger write failed; it will not survive a restart"})
+		if !ok {
+			notPersisted(w, map[string]any{"agent_id": req.AgentID, "suspended": true})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(rec)
+		writeJSON(w, http.StatusOK, rec)
 	}
 }
 
-// ResumeHandler exposes POST /nexus/control/resume.
+// ResumeHandler serves POST /nexus/control/resume.
 func ResumeHandler(registry *SuspensionRegistry, chain *Chain) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed, use POST", http.StatusMethodNotAllowed)
-			return
+		var req struct {
+			AgentID  string `json:"agent_id"`
+			Operator string `json:"operator,omitempty"`
 		}
-		var req resumeRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, maxControlRequestBytes)).Decode(&req); err != nil {
-			http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		if !decodePost(w, r, &req) {
 			return
 		}
 		if req.AgentID == "" {
@@ -97,40 +102,72 @@ func ResumeHandler(registry *SuspensionRegistry, chain *Chain) http.HandlerFunc 
 		}
 
 		wasSuspended := registry.Resume(req.AgentID)
-
-		if _, err := chain.Append(Record{
+		appendControl(chain, Record{
 			Event:           "agent_resumed",
 			VerifiedAgentID: req.AgentID,
 			Decision:        "resumed",
 			Operator:        req.Operator,
-		}); err != nil {
-			slog.Error("nexus.compliance.chain_write_failed", "event", "chain_write_failed", "context", "agent_resumed", "error", err.Error())
-		}
-
+		})
 		slog.Info("nexus.control.agent_resumed", "event", "agent_resumed", "agent_id", req.AgentID, "operator", req.Operator, "was_suspended", wasSuspended)
 
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"agent_id": req.AgentID, "was_suspended": wasSuspended})
+		writeJSON(w, http.StatusOK, map[string]any{"agent_id": req.AgentID, "was_suspended": wasSuspended})
 	}
 }
 
-// SuspendedListHandler exposes GET /nexus/control/suspended.
+// SuspendedListHandler serves GET /nexus/control/suspended.
 func SuspendedListHandler(registry *SuspensionRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed, use GET", http.StatusMethodNotAllowed)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(registry.List())
+		writeJSON(w, http.StatusOK, registry.List())
 	}
 }
 
-// VerifyHandler exposes GET /nexus/compliance/verify: it runs
-// VerifyChain on demand, so an auditor can confirm at any time that the
-// compliance chain hasn't been retroactively modified. If anchorPath is
-// set, it also checks the ledger against its signed anchors, which is
-// what detects a complete rewrite of the file.
+// TokenRevoker is implemented by identity.RevocationList.
+type TokenRevoker interface {
+	Revoke(jti string)
+}
+
+// RevokeHandler serves POST /nexus/control/revoke, which blocks a single
+// token by jti without suspending the agent.
+func RevokeHandler(revoker TokenRevoker, chain *Chain) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JTI      string `json:"jti"`
+			Reason   string `json:"reason"`
+			Operator string `json:"operator,omitempty"`
+		}
+		if !decodePost(w, r, &req) {
+			return
+		}
+		if req.JTI == "" || req.Reason == "" {
+			http.Error(w, "jti and reason are required", http.StatusBadRequest)
+			return
+		}
+
+		revoker.Revoke(req.JTI)
+		ok := appendControl(chain, Record{
+			Event:            "token_revoked",
+			JTI:              req.JTI,
+			Decision:         "revoked",
+			SuspensionReason: req.Reason,
+			Operator:         req.Operator,
+		})
+		slog.Warn("nexus.control.token_revoked", "event", "token_revoked", "jti", req.JTI, "reason", req.Reason, "operator", req.Operator)
+
+		body := map[string]any{"jti": req.JTI, "revoked": true}
+		if !ok {
+			notPersisted(w, body)
+			return
+		}
+		writeJSON(w, http.StatusOK, body)
+	}
+}
+
+// VerifyHandler serves GET /nexus/compliance/verify. With anchorPath set
+// it also checks the signed anchors, which is what catches a full rewrite.
 func VerifyHandler(path, anchorPath string, keys keystore.PublicKeySet) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -144,63 +181,10 @@ func VerifyHandler(path, anchorPath string, keys keystore.PublicKeySet) http.Han
 			anchors, err = VerifyAnchors(path, anchorPath, keys)
 			anchored = len(anchors)
 		}
-		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "verified_records": n, "error": err.Error()})
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "verified_records": n, "error": err.Error()})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "verified_records": n, "verified_anchors": anchored})
-	}
-}
-
-// TokenRevoker is what RevokeHandler needs from the identity package's
-// revocation list (an interface, so compliance doesn't import identity).
-type TokenRevoker interface {
-	Revoke(jti string)
-}
-
-type revokeRequest struct {
-	JTI      string `json:"jti"`
-	Reason   string `json:"reason"`
-	Operator string `json:"operator,omitempty"`
-}
-
-// RevokeHandler exposes POST /nexus/control/revoke: it blocks one specific
-// token (by jti) immediately — the surgical alternative to suspending the
-// whole agent. The jti of a stolen token is in the ledger's records.
-func RevokeHandler(revoker TokenRevoker, chain *Chain) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed, use POST", http.StatusMethodNotAllowed)
-			return
-		}
-		var req revokeRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, maxControlRequestBytes)).Decode(&req); err != nil {
-			http.Error(w, "invalid JSON body", http.StatusBadRequest)
-			return
-		}
-		if req.JTI == "" || req.Reason == "" {
-			http.Error(w, "jti and reason are required", http.StatusBadRequest)
-			return
-		}
-		revoker.Revoke(req.JTI)
-		persisted := true
-		if _, err := chain.Append(Record{
-			Event: "token_revoked", JTI: req.JTI, Decision: "revoked",
-			SuspensionReason: req.Reason, Operator: req.Operator,
-		}); err != nil {
-			persisted = false
-			slog.Error("nexus.compliance.chain_write_failed", "event", "chain_write_failed", "context", "token_revoked", "error", err.Error())
-		}
-		slog.Warn("nexus.control.token_revoked", "event", "token_revoked", "jti", req.JTI, "reason", req.Reason, "operator", req.Operator)
-		w.Header().Set("Content-Type", "application/json")
-		if !persisted {
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]any{"jti": req.JTI, "revoked": true, "persisted": false,
-				"error": "token is revoked in memory but the ledger write failed; it will not survive a restart"})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"jti": req.JTI, "revoked": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "verified_records": n, "verified_anchors": anchored})
 	}
 }

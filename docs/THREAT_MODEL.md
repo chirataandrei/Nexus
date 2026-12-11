@@ -33,11 +33,11 @@ cover. Each mitigation names the code and the test that exercises it.
 ### Brute force / enumeration on `POST /nexus/identity/token`
 - Failures are limited per client IP and per agent+IP, `429` + `Retry-After`, checked before any hashing. Unknown agents count, so scanning agent IDs is throttled. Keying on agent+IP (not agent alone) means an attacker can't lock a legitimate agent out from another address. Tests: `TestTokenHandler_BruteForceIsRateLimited…`, `…PerIPLimitCoversAgentEnumeration`, `…SuccessResetsAgentCounter`.
 - Secrets: salted PBKDF2-HMAC-SHA256, 600k iterations; constant-time compare; an unknown agent burns the same PBKDF2 work as a wrong secret (no timing/enumeration oracle). Iteration count in stored hashes is capped so an edited hash can't be a CPU bomb. Fuzzed: `FuzzVerifySecret`.
-- **Residual:** limits are per process and per remote address; behind a proxy all clients share its IP unless it's the direct peer (`X-Forwarded-For` is deliberately not trusted). A distributed attacker with many IPs is limited per IP only; use high-entropy generated secrets (`nexus-agentctl -gen-secret`) — the stretching protects a *stolen* `agents.json`, not a weak secret.
+- **Residual:** limits are per process and per remote address; behind a proxy all clients share its IP unless it's the direct peer (`X-Forwarded-For` is deliberately not trusted). A distributed attacker with many IPs is limited per IP only; use high-entropy generated secrets (`nexus-agentctl -gen-secret`); the stretching protects a *stolen* `agents.json`, not a weak secret.
 - PBKDF2 cost is also a CPU-amplification vector; the limiter runs first to contain it.
 
 ### Privilege escalation
-- A token request may only ask for a subset of the agent's `allowed_scopes`; per-tool scopes (`tool_scopes`) are enforced per MCP call. **JSON-RPC batches are rejected (`400`)** because the scope is decided from one parsed message — a batch would otherwise run `delete_email` under the upstream's broader scope. Tests: `TestServer_RejectsJSONRPCBatch`, `FuzzParse` (a batch never carries a tool name).
+- A token request may only ask for a subset of the agent's `allowed_scopes`; per-tool scopes (`tool_scopes`) are enforced per MCP call. **JSON-RPC batches are rejected (`400`)** because the scope is decided from one parsed message, so a batch would otherwise run `delete_email` under the upstream's broader scope. Tests: `TestServer_RejectsJSONRPCBatch`, `FuzzParse` (a batch never carries a tool name).
 - **Residual:** only the `tools/call` name is inspected; arguments are not.
 
 ### Key compromise, restart and rotation
@@ -46,7 +46,7 @@ cover. Each mitigation names the code and the test that exercises it.
 
 ### Operator endpoints
 - `/nexus/control/*` and `/nexus/finops/policies` require the admin token (constant-time compare of SHA-256). Denials are logged. Every suspend/resume/revoke is itself written to the ledger.
-- **Residual:** single shared admin token, no per-operator identity, no rate limit on it (long random token). `/nexus/finops/usage` needs the admin token by default (`public_usage_endpoint: true` opts out). The dashboard page itself (static HTML, no data) and `/nexus/compliance/verify` (integrity result only) stay unauthenticated — bind them to an internal network.
+- **Residual:** single shared admin token, no per-operator identity, no rate limit on it (long random token). `/nexus/finops/usage` needs the admin token by default (`public_usage_endpoint: true` opts out). The dashboard page itself (static HTML, no data) and `/nexus/compliance/verify` (integrity result only) stay unauthenticated, so bind them to an internal network.
 
 ### Ledger tampering
 | Attacker | Outcome |

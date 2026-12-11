@@ -5,9 +5,8 @@ import (
 	"time"
 )
 
-// FailureLimiter blocks a key (e.g. a client IP) once it has produced
-// max failures inside the sliding window. It only counts failures, so
-// legitimate traffic that authenticates correctly is never slowed.
+// FailureLimiter blocks a key (client IP, agent+IP) after max failures
+// within a sliding window. Successful logins are never counted.
 type FailureLimiter struct {
 	mu      sync.Mutex
 	max     int
@@ -17,7 +16,7 @@ type FailureLimiter struct {
 	now     func() time.Time
 }
 
-// NewFailureLimiter builds a limiter. max <= 0 disables it.
+// max <= 0 disables the limiter.
 func NewFailureLimiter(max int, window time.Duration) *FailureLimiter {
 	return &FailureLimiter{max: max, window: window, maxKeys: 10000, fails: make(map[string][]time.Time), now: time.Now}
 }
@@ -37,8 +36,7 @@ func (l *FailureLimiter) recentLocked(key string, now time.Time) []time.Time {
 	return ts
 }
 
-// Blocked reports whether key is currently blocked and, if so, how long
-// until its oldest counted failure leaves the window.
+// Blocked also returns how long until the key is unblocked.
 func (l *FailureLimiter) Blocked(key string) (bool, time.Duration) {
 	if l == nil || l.max <= 0 {
 		return false, 0
@@ -53,7 +51,6 @@ func (l *FailureLimiter) Blocked(key string) (bool, time.Duration) {
 	return true, l.window - now.Sub(ts[len(ts)-l.max])
 }
 
-// Fail records a failed attempt for key.
 func (l *FailureLimiter) Fail(key string) {
 	if l == nil || l.max <= 0 {
 		return
@@ -62,7 +59,8 @@ func (l *FailureLimiter) Fail(key string) {
 	defer l.mu.Unlock()
 	now := l.now()
 	if _, ok := l.fails[key]; !ok && len(l.fails) >= l.maxKeys {
-		for k := range l.fails { // bound memory: forget expired keys, then any one
+		// Bound memory: drop expired keys, then arbitrary ones.
+		for k := range l.fails {
 			l.recentLocked(k, now)
 		}
 		for k := range l.fails {
@@ -75,7 +73,6 @@ func (l *FailureLimiter) Fail(key string) {
 	l.fails[key] = append(l.fails[key], now)
 }
 
-// Reset forgets key's failures (after a successful authentication).
 func (l *FailureLimiter) Reset(key string) {
 	if l == nil {
 		return

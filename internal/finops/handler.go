@@ -1,7 +1,3 @@
-// handler.go exposes the FinOps admin API and a minimal HTML dashboard
-// (no build step, no external JS dependencies) through which an
-// administrator sees each agent's current consumption and can adjust
-// budget policies at runtime.
 package finops
 
 import (
@@ -11,10 +7,9 @@ import (
 	"net/http"
 )
 
-const maxPolicyRequestBytes = 1 << 16 // 64 KiB
+const maxPolicyRequestBytes = 1 << 16
 
-// UsageEntry combines an agent's policy with its current consumption,
-// meant to be displayed directly in a dashboard table.
+// UsageEntry is one row of the dashboard: policy plus today's usage.
 type UsageEntry struct {
 	AgentID          string         `json:"agent_id"`
 	DailyBudgetUSD   float64        `json:"daily_budget_usd"`
@@ -24,9 +19,8 @@ type UsageEntry struct {
 	TaskTokens       map[string]int `json:"task_tokens,omitempty"`
 }
 
-// UsageHandler exposes GET /nexus/finops/usage: a list of every agent
-// that has an explicit policy and/or has already generated consumption
-// today.
+// UsageHandler serves GET /nexus/finops/usage for every agent with a
+// policy or with usage today.
 func UsageHandler(ledger *Ledger, policies *PolicyRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -70,14 +64,12 @@ func UsageHandler(ledger *Ledger, policies *PolicyRegistry) http.HandlerFunc {
 	}
 }
 
-// policiesResponse is the JSON shape returned by GET /nexus/finops/policies.
 type policiesResponse struct {
 	Default AgentPolicy   `json:"default"`
 	Agents  []AgentPolicy `json:"agents"`
 }
 
-// PoliciesHandler exposes GET (reads current policies) and POST
-// (creates/updates an agent's policy) on /nexus/finops/policies.
+// PoliciesHandler serves GET and POST /nexus/finops/policies.
 func PoliciesHandler(policies *PolicyRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -112,10 +104,8 @@ func PoliciesHandler(policies *PolicyRegistry) http.HandlerFunc {
 	}
 }
 
-// DashboardHandler exposes GET /nexus/finops/dashboard: a self-contained
-// HTML page (inline CSS+JS, no build step) that reads
-// /nexus/finops/usage and /nexus/finops/policies and lets you update an
-// agent's budget directly from the browser.
+// DashboardHandler serves a single static page. It calls the admin API
+// with a token pasted by the user, so the page itself is public.
 func DashboardHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -131,7 +121,7 @@ const dashboardHTML = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Nexus Trust Protocol — FinOps</title>
+<title>Nexus FinOps</title>
 <style>
   body { font-family: -apple-system, system-ui, sans-serif; margin: 2rem; background:#0b1220; color:#e6e9ef; }
   h1 { font-size: 1.3rem; margin-bottom: 0.2rem; }
@@ -150,7 +140,7 @@ const dashboardHTML = `<!doctype html>
 </style>
 </head>
 <body>
-  <h1>Nexus Trust Protocol — FinOps</h1>
+  <h1>Nexus FinOps</h1>
   <p class="sub">Current consumption per agent (reset daily, UTC) and budget policies.</p>
   <label>Admin token <input id="token" type="password" autocomplete="off" placeholder="paste the admin token"></label>
 
@@ -196,14 +186,14 @@ async function loadUsage() {
   for (const row of rows) {
     const tr = document.createElement('tr');
     const over = row.daily_budget_usd > 0 && row.spent_usd_today >= row.daily_budget_usd;
-    const tasks = row.task_tokens ? Object.entries(row.task_tokens).map(([t, n]) => t + ': ' + n + ' tok').join(', ') : '—';
+    const tasks = row.task_tokens ? Object.entries(row.task_tokens).map(([t, n]) => t + ': ' + n + ' tok').join(', ') : '-';
     const cells = [
       [row.agent_id, ''],
       ['$' + row.spent_usd_today.toFixed(4), over ? 'over' : 'ok'],
       [row.daily_budget_usd > 0 ? '$' + row.daily_budget_usd.toFixed(2) : 'unlimited', ''],
       [tasks, ''],
     ];
-    for (const [text, cls] of cells) { // textContent: agent/task IDs are not trusted HTML
+    for (const [text, cls] of cells) { // IDs come from clients: never innerHTML
       const td = document.createElement('td');
       td.textContent = text;
       if (cls) td.className = cls;

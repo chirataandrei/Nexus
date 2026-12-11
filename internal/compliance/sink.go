@@ -1,8 +1,3 @@
-// sink.go connects the compliance chain to the gateway's request flow:
-// it implements logging.AuditSink (the same interface used by
-// StdoutLogger) so every request processed by the proxy is, in
-// parallel, also written to the tamper-evident ledger — with no
-// changes to the main loop in internal/proxy.
 package compliance
 
 import (
@@ -14,13 +9,11 @@ import (
 	"nexus-gateway/internal/parser"
 )
 
-// CostLookup is a function that returns an agent/task's cumulative
-// spend for today, if known. The compliance sink doesn't import the
-// finops package — the caller (main.go) supplies a function built on
-// top of the FinOps ledger, keeping the packages independent.
+// CostLookup returns an agent's spend for today. It's a func so this
+// package doesn't depend on finops.
 type CostLookup func(agentID, taskID string) (spentUSDToday float64, ok bool)
 
-// Sink is the logging.AuditSink implementation that writes to Chain.
+// Sink is a logging.AuditSink that writes to the chain.
 type Sink struct {
 	chain           *Chain
 	costLookup      CostLookup
@@ -28,17 +21,11 @@ type Sink struct {
 	failClosed      bool
 }
 
-// SetFailClosed controls what happens when a request's audit record
-// can't be written: false (default) logs the error and lets the request
-// through (availability over completeness); true makes
-// RecordRequestStrict fail, so the proxy refuses the request with 503
-// (completeness over availability — no un-audited calls).
+// SetFailClosed makes RecordRequestStrict return write errors, so the
+// proxy answers 503 instead of forwarding an unaudited request.
 func (s *Sink) SetFailClosed(v bool) { s.failClosed = v }
 
-// NewSink builds a Sink. maxExcerptBytes controls how much of the
-// request body is copied as readable text into the chain (the SHA-256
-// digest is always full, regardless of this limit). costLookup may be
-// nil, in which case the cumulative cost field is simply omitted.
+// NewSink builds a Sink. costLookup may be nil.
 func NewSink(chain *Chain, costLookup CostLookup, maxExcerptBytes int) *Sink {
 	if maxExcerptBytes <= 0 {
 		maxExcerptBytes = 4096
@@ -46,13 +33,11 @@ func NewSink(chain *Chain, costLookup CostLookup, maxExcerptBytes int) *Sink {
 	return &Sink{chain: chain, costLookup: costLookup, maxExcerptBytes: maxExcerptBytes}
 }
 
-// RecordRequest implements logging.AuditSink.
 func (s *Sink) RecordRequest(meta *parser.RequestMeta, upstream string) {
 	_ = s.RecordRequestStrict(meta, upstream)
 }
 
-// RecordRequestStrict implements logging.StrictRequestRecorder. It
-// returns an error only if the write failed and the sink is fail-closed.
+// RecordRequestStrict only returns an error when the sink is fail-closed.
 func (s *Sink) RecordRequestStrict(meta *parser.RequestMeta, upstream string) error {
 	rec := s.baseRecord("request_received", meta, upstream)
 	if err := s.append(rec); err != nil && s.failClosed {
@@ -61,7 +46,6 @@ func (s *Sink) RecordRequestStrict(meta *parser.RequestMeta, upstream string) er
 	return nil
 }
 
-// RecordResponse implements logging.AuditSink.
 func (s *Sink) RecordResponse(meta *parser.RequestMeta, upstream string, statusCode int, durationMS int64) {
 	rec := s.baseRecord("response_returned", meta, upstream)
 	rec.Decision = decisionForStatus(statusCode)
@@ -75,7 +59,6 @@ func (s *Sink) RecordResponse(meta *parser.RequestMeta, upstream string, statusC
 	_ = s.append(rec)
 }
 
-// RecordRejection implements logging.AuditSink.
 func (s *Sink) RecordRejection(meta *parser.RequestMeta, reason string) {
 	rec := s.baseRecord("request_rejected", meta, meta.UpstreamName)
 	rec.Decision = "rejected"
@@ -83,12 +66,7 @@ func (s *Sink) RecordRejection(meta *parser.RequestMeta, reason string) {
 	_ = s.append(rec)
 }
 
-// baseRecord builds the fields shared by every event type, based on the
-// request's metadata — including the prompt's digest/excerpt.
 func (s *Sink) baseRecord(event string, meta *parser.RequestMeta, upstream string) Record {
-	// Tool prefers the exact MCP tool name, more precise than the generic
-	// JSON-RPC method "tools/call" — an auditor sees directly
-	// "send_email", not just that some unspecified tool was invoked.
 	tool := meta.JSONRPCMethod
 	if meta.MCPTool != "" {
 		tool = meta.MCPTool
@@ -117,13 +95,15 @@ func (s *Sink) baseRecord(event string, meta *parser.RequestMeta, upstream strin
 		if len(excerpt) > s.maxExcerptBytes {
 			excerpt = excerpt[:s.maxExcerptBytes]
 			truncated = true
+			// Don't let the cut split a multi-byte character.
+			for i := 0; i < utf8.UTFMax && len(excerpt) > 0 && !utf8.Valid(excerpt); i++ {
+				excerpt = excerpt[:len(excerpt)-1]
+			}
 		}
 		if utf8.Valid(excerpt) {
 			rec.PromptExcerpt = string(excerpt)
 		} else {
-			// Binary/non-text content: we don't write it as unreadable text
-			// — the SHA-256 digest above remains the proof of integrity.
-			rec.PromptExcerpt = "[binary content — see prompt_sha256]"
+			rec.PromptExcerpt = "[binary content, see prompt_sha256]"
 		}
 		rec.PromptTruncated = truncated
 	}
@@ -133,11 +113,6 @@ func (s *Sink) baseRecord(event string, meta *parser.RequestMeta, upstream strin
 
 func (s *Sink) append(rec Record) error {
 	if _, err := s.chain.Append(rec); err != nil {
-		// Default is fail-open: the error is logged with high severity but
-		// the request proceeds. With SetFailClosed(true) the *request*
-		// record (written before forwarding) vetoes the call; response and
-		// rejection records are written after the fact, so a failure there
-		// can only be logged.
 		slog.Error("nexus.compliance.chain_write_failed",
 			"event", "chain_write_failed",
 			"chain_event", rec.Event,

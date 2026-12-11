@@ -6,3 +6,4 @@
 /data/*.key.json
 /data/*.anchors.jsonl
 /configs/*.local.json
+/nexus-*

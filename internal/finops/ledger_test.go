@@ -41,10 +41,8 @@ func TestLedger_AuthorizeBlocksWhenTaskTokenLimitReached(t *testing.T) {
 }
 
 func TestLedger_RecursiveHallucinationLoopGetsCircuitBroken(t *testing.T) {
-	// Simulates exactly the scenario from the spec: an agent that, through
-	// a recurring loop, makes repeated requests that consume a lot of
-	// cost, until it exceeds the budget — Nexus must block it before it
-	// can contact the costly LLM again.
+	// An agent stuck in a loop keeps spending until it hits the budget;
+	// the next request must be blocked.
 	l := NewLedger()
 	policy := AgentPolicy{AgentID: "agent-loop", DailyBudgetUSD: 5.0}
 

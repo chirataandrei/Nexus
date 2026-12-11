@@ -2,6 +2,8 @@ package identity
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,7 +14,8 @@ import (
 
 func newTestIssuer(t *testing.T, trustDomain string) *Issuer {
 	t.Helper()
-	iss, err := NewIssuer(trustDomain, 5*time.Minute)
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	iss, err := NewIssuer(trustDomain, 5*time.Minute, priv)
 	if err != nil {
 		t.Fatalf("NewIssuer failed: %v", err)
 	}

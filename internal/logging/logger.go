@@ -1,7 +1,5 @@
-// Package logging provides structured logging for requests flowing
-// through the gateway: JSON on stdout by default, but the AuditSink
-// interface lets any other implementation (e.g. a tamper-evident WORM
-// ledger) plug in without changing the rest of the gateway.
+// Package logging defines the audit sink interface and a JSON stdout
+// implementation.
 package logging
 
 import (
@@ -10,37 +8,24 @@ import (
 	"nexus-gateway/internal/parser"
 )
 
-// AuditSink is the interface any request-logging destination must
-// implement. NewStdoutLogger is the default implementation;
-// compliance.Sink adds writing to a tamper-evident ledger, without
-// changing the rest of the gateway.
 type AuditSink interface {
 	RecordRequest(meta *parser.RequestMeta, upstream string)
 	RecordResponse(meta *parser.RequestMeta, upstream string, statusCode int, durationMS int64)
 	RecordRejection(meta *parser.RequestMeta, reason string)
 }
 
-// StrictRequestRecorder is optionally implemented by an AuditSink that
-// can refuse a request: RecordRequestStrict returns an error when the
-// record could not be durably stored AND the sink is configured to fail
-// closed. The proxy calls it before forwarding and answers 503 on error,
-// so no request reaches an upstream without its audit record.
+// StrictRequestRecorder is implemented by sinks that can veto a request
+// when its record couldn't be stored. The proxy then answers 503.
 type StrictRequestRecorder interface {
 	RecordRequestStrict(meta *parser.RequestMeta, upstream string) error
 }
 
-// StdoutLogger is a minimal AuditSink implementation that writes
-// structured JSON events to stdout using the standard library's
-// log/slog.
+// StdoutLogger logs through slog.Default, which main sets to JSON on
+// stdout.
 type StdoutLogger struct {
 	logger *slog.Logger
 }
 
-// NewStdoutLogger builds an AuditSink that writes JSON to stdout, using
-// the process's default slog logger (slog.Default()). main.go
-// configures that handler once, so all gateway events — including the
-// ones emitted directly from internal/identity — share the same
-// consistent JSON format on stdout.
 func NewStdoutLogger() *StdoutLogger {
 	return &StdoutLogger{logger: slog.Default()}
 }
@@ -87,15 +72,11 @@ func (l *StdoutLogger) RecordRejection(meta *parser.RequestMeta, reason string) 
 	)
 }
 
-// multiSink sends every event to multiple AuditSinks, in order — used
-// to keep the human-readable operational logs on stdout (StdoutLogger)
-// running in parallel with writes to the tamper-evident compliance
-// ledger (compliance.Sink); the two aren't mutually exclusive.
 type multiSink struct {
 	sinks []AuditSink
 }
 
-// Fanout combines multiple AuditSinks into one. Nil sinks are ignored.
+// Fanout sends every event to each non-nil sink, in order.
 func Fanout(sinks ...AuditSink) AuditSink {
 	nonNil := make([]AuditSink, 0, len(sinks))
 	for _, s := range sinks {
@@ -124,9 +105,8 @@ func (m *multiSink) RecordRejection(meta *parser.RequestMeta, reason string) {
 	}
 }
 
-// RecordRequestStrict records the request on every sink; sinks that
-// implement StrictRequestRecorder may veto it. All sinks are still
-// called, so the other logs see the attempt.
+// RecordRequestStrict still calls every sink after one vetoes, so the
+// other logs see the attempt.
 func (m *multiSink) RecordRequestStrict(meta *parser.RequestMeta, upstream string) error {
 	var first error
 	for _, s := range m.sinks {
