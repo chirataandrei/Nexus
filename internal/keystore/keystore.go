@@ -80,15 +80,14 @@ func write(path string, priv ed25519.PrivateKey) error {
 	if err != nil {
 		return fmt.Errorf("keystore: cannot create %s: %w", path, err)
 	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		f.Close()
-		return err
+	_, err = f.Write(append(data, '\n'))
+	if err == nil {
+		err = f.Sync()
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	return f.Close()
+	return err
 }
 
 // PublicKeySet maps kid to public key: the current key plus retired ones

@@ -85,10 +85,9 @@ func (s *Sink) baseRecord(event string, meta *parser.RequestMeta, upstream strin
 		rec.PromptBytesTotal = len(meta.RequestBody)
 
 		excerpt := meta.RequestBody
-		truncated := false
 		if len(excerpt) > s.maxExcerptBytes {
 			excerpt = excerpt[:s.maxExcerptBytes]
-			truncated = true
+			rec.PromptTruncated = true
 			// Don't let the cut split a multi-byte character.
 			for i := 0; i < utf8.UTFMax && len(excerpt) > 0 && !utf8.Valid(excerpt); i++ {
 				excerpt = excerpt[:len(excerpt)-1]
@@ -99,9 +98,7 @@ func (s *Sink) baseRecord(event string, meta *parser.RequestMeta, upstream strin
 		} else {
 			rec.PromptExcerpt = "[binary content, see prompt_sha256]"
 		}
-		rec.PromptTruncated = truncated
 	}
-
 	return rec
 }
 

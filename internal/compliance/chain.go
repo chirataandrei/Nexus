@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -111,9 +110,7 @@ func OpenChain(path string, retentionMonths int) (*Chain, error) {
 func (c *Chain) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.anchorLocked(); err != nil {
-		slog.Error("nexus.compliance.anchor_failed", "event", "anchor_failed", "error", err.Error())
-	}
+	c.tryAnchorLocked()
 	return c.file.Close()
 }
 
@@ -131,9 +128,7 @@ func (c *Chain) Append(rec Record) (Record, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if a := c.anchor; a != nil && a.every > 0 && rec.Sequence%a.every == 0 {
-		if err := c.anchorLocked(); err != nil {
-			slog.Error("nexus.compliance.anchor_failed", "event", "anchor_failed", "error", err.Error())
-		}
+		c.tryAnchorLocked()
 	}
 	return rec, nil
 }

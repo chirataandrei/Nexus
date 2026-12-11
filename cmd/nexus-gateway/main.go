@@ -60,13 +60,7 @@ func main() {
 		if err := chain.EnableAnchoring(cfg.ComplianceAnchorFile, anchorPriv, retired, cfg.AnchorEvery()); err != nil {
 			log.Fatalf("nexus-gateway: %v", err)
 		}
-		go func() {
-			for range time.Tick(cfg.AnchorInterval()) {
-				if err := chain.Anchor(); err != nil {
-					slog.Error("nexus.compliance.anchor_failed", "event", "anchor_failed", "error", err.Error())
-				}
-			}
-		}()
+		go chain.AnchorEvery(cfg.AnchorInterval())
 	}
 
 	suspensionRegistry := compliance.NewSuspensionRegistry()

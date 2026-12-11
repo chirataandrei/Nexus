@@ -104,6 +104,22 @@ func (c *Chain) Anchor() error {
 	return c.anchorLocked()
 }
 
+// AnchorEvery anchors on a timer, for quiet periods with few records.
+func (c *Chain) AnchorEvery(d time.Duration) {
+	for range time.Tick(d) {
+		c.mu.Lock()
+		c.tryAnchorLocked()
+		c.mu.Unlock()
+	}
+}
+
+// tryAnchorLocked anchors and logs a failure instead of returning it.
+func (c *Chain) tryAnchorLocked() {
+	if err := c.anchorLocked(); err != nil {
+		slog.Error("nexus.compliance.anchor_failed", "event", "anchor_failed", "error", err.Error())
+	}
+}
+
 func (c *Chain) anchorLocked() error {
 	a := c.anchor
 	if a == nil || c.seq == 0 || c.seq == a.lastSeq {

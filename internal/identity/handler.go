@@ -145,8 +145,7 @@ func TokenHandler(registry *Registry, issuer *Issuer, suspension SuspensionCheck
 		}
 
 		ttl := time.Duration(req.TTLSeconds) * time.Second
-		maxTTL := rec.MaxTTL(registry.DefaultMaxTTL())
-		if ttl <= 0 || ttl > maxTTL {
+		if maxTTL := rec.MaxTTL(registry.DefaultMaxTTL()); ttl <= 0 || ttl > maxTTL {
 			ttl = maxTTL
 		}
 
@@ -168,25 +167,25 @@ func TokenHandler(registry *Registry, issuer *Issuer, suspension SuspensionCheck
 			"kid", issuer.KeyID(),
 		)
 
-		resp := TokenResponse{
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(TokenResponse{
 			Token:     token,
 			SpiffeID:  claims.Subject,
 			Scopes:    claims.Scopes,
 			IssuedAt:  claims.IssuedAt,
 			ExpiresAt: claims.ExpiresAt,
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		})
 	}
 }
 
 func tooManyAttempts(w http.ResponseWriter, ip, agentID string, wait time.Duration) {
+	retry := int(wait.Seconds()) + 1
 	slog.Warn("nexus.identity.token_rate_limited",
 		"event", "token_rate_limited",
 		"remote_ip", ip,
 		"agent_id", agentID,
-		"retry_after_seconds", int(wait.Seconds())+1,
+		"retry_after_seconds", retry,
 	)
-	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+	w.Header().Set("Retry-After", strconv.Itoa(retry))
 	http.Error(w, "too many failed attempts, retry later", http.StatusTooManyRequests)
 }

@@ -97,19 +97,17 @@ func LoadRegistry(path string, fallbackDefaultMaxTTL time.Duration) (*Registry, 
 	return reg, nil
 }
 
-func (r *Registry) DefaultMaxTTL() time.Duration {
-	return r.defaultMaxTTL
-}
+func (r *Registry) DefaultMaxTTL() time.Duration { return r.defaultMaxTTL }
 
 // Authenticate takes as long for an unknown agent as for a wrong secret,
 // so timing doesn't reveal which agents exist.
 func (r *Registry) Authenticate(agentID, secret string) (AgentRecord, error) {
 	rec, found := r.agents[agentID]
-	if !found || rec.SecretHash == "" {
-		verifySecret(agentID, secret, dummyHash)
-		return AgentRecord{}, fmt.Errorf("identity: authentication failed for agent %q", agentID)
+	stored := rec.SecretHash
+	if !found {
+		stored = dummyHash
 	}
-	if !verifySecret(agentID, secret, rec.SecretHash) {
+	if !verifySecret(agentID, secret, stored) || !found {
 		return AgentRecord{}, fmt.Errorf("identity: authentication failed for agent %q", agentID)
 	}
 	return rec, nil
