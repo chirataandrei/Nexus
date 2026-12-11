@@ -121,7 +121,7 @@ func TestChain_DetectsDeletedRecord(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, found %d", len(lines))
 	}
-	// Delete the middle line — simulates an attempt to "forget" a request.
+	// Delete the middle line, as if to "forget" a request.
 	without := lines[0] + "\n" + lines[2] + "\n"
 	if err := os.WriteFile(path, []byte(without), 0o600); err != nil {
 		t.Fatalf("cannot write modified file: %v", err)

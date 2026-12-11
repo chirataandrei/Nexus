@@ -1,9 +1,3 @@
-// suspension.go implements Nexus's kill switch: an in-memory registry
-// of agents suspended by a human operator. It's checked on every
-// identity validation (internal/identity.SPIFFEValidator) and on every
-// new token request — so a suspension takes effect instantly and
-// globally, with no need for a restart or to wait for already-issued
-// tokens to expire (Article 14 — human oversight).
 package compliance
 
 import (
@@ -11,7 +5,6 @@ import (
 	"time"
 )
 
-// SuspensionRecord describes an active suspension.
 type SuspensionRecord struct {
 	AgentID     string    `json:"agent_id"`
 	Reason      string    `json:"reason"`
@@ -19,22 +12,19 @@ type SuspensionRecord struct {
 	SuspendedAt time.Time `json:"suspended_at"`
 }
 
-// SuspensionRegistry is the kill switch: a set, safe for concurrent
-// access, of suspended agents. It implicitly implements
-// identity.SuspensionChecker (IsSuspended) through duck typing, without
-// this package importing internal/identity.
+// SuspensionRegistry is the kill switch (EU AI Act, Article 14). The
+// validator checks it on every request and the token endpoint on every
+// issuance, so a suspension applies to tokens already handed out.
+// It satisfies identity.SuspensionChecker.
 type SuspensionRegistry struct {
 	mu        sync.RWMutex
 	suspended map[string]SuspensionRecord
 }
 
-// NewSuspensionRegistry builds an empty registry (no agent suspended).
 func NewSuspensionRegistry() *SuspensionRegistry {
 	return &SuspensionRegistry{suspended: make(map[string]SuspensionRecord)}
 }
 
-// Suspend marks an agent as suspended. Repeated calls for the same
-// agent update the reason/operator/timestamp.
 func (r *SuspensionRegistry) Suspend(agentID, reason, operator string) SuspensionRecord {
 	rec := SuspensionRecord{
 		AgentID:     agentID,
@@ -48,16 +38,14 @@ func (r *SuspensionRegistry) Suspend(agentID, reason, operator string) Suspensio
 	return rec
 }
 
-// restore re-installs a suspension read back from the ledger, keeping
-// its original timestamp.
+// restore re-adds a suspension from the ledger with its original time.
 func (r *SuspensionRegistry) restore(rec SuspensionRecord) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.suspended[rec.AgentID] = rec
 }
 
-// Resume lifts an agent's suspension. Returns false if the agent wasn't
-// suspended (a no-op, not an error).
+// Resume reports whether the agent was suspended.
 func (r *SuspensionRegistry) Resume(agentID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -68,7 +56,6 @@ func (r *SuspensionRegistry) Resume(agentID string) bool {
 	return true
 }
 
-// IsSuspended implements identity.SuspensionChecker.
 func (r *SuspensionRegistry) IsSuspended(agentID string) (bool, string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -79,7 +66,6 @@ func (r *SuspensionRegistry) IsSuspended(agentID string) (bool, string) {
 	return true, rec.Reason
 }
 
-// List returns every currently active suspension.
 func (r *SuspensionRegistry) List() []SuspensionRecord {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

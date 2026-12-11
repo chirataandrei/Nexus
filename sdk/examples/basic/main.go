@@ -1,8 +1,5 @@
-// Minimal example of using the Nexus SDK: an "agent" that calls an LLM
-// model through the gateway, without managing any long-lived secret or
-// token-refresh logic itself.
-//
-// Run it (with the Nexus gateway running locally, per the main README):
+// A minimal agent calling an LLM through the gateway. With the gateway
+// running locally:
 //
 //	go run ./examples/basic \
 //	  -base-url http://localhost:8080 \
@@ -33,8 +30,6 @@ func main() {
 		log.Fatal("specify -secret (the agent's bootstrap secret)")
 	}
 
-	// A single client per (agent, task). Automatically handles identity
-	// bootstrap and token refresh.
 	client := nexussdk.New(*baseURL, *agentID, *secret, *taskID,
 		nexussdk.WithScopes("llm:openai:invoke"),
 	)

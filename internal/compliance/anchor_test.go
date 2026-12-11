@@ -96,7 +96,7 @@ func TestAnchors_CompleteRewriteIsDetected(t *testing.T) {
 			r.Reason = "history rewritten"
 		}
 	})
-	// The bare chain is fooled — this is the weakness anchoring fixes.
+	// The bare chain is fooled; this is what anchoring fixes.
 	if _, err := VerifyChain(e.ledger); err != nil {
 		t.Fatalf("test setup: a consistent rewrite should pass VerifyChain, got %v", err)
 	}
@@ -253,11 +253,11 @@ func TestSink_FailClosedVetoesRequestOnWriteError(t *testing.T) {
 
 	_ = c.file.Close() // every Append now fails
 
-	if err := sink.RecordRequestStrict(meta, "up"); err != nil {
+	if err := sink.RecordRequest(meta, "up"); err != nil {
 		t.Errorf("fail-open (default) must not veto: %v", err)
 	}
 	sink.SetFailClosed(true)
-	if err := sink.RecordRequestStrict(meta, "up"); err == nil {
+	if err := sink.RecordRequest(meta, "up"); err == nil {
 		t.Error("fail-closed must veto when the record can't be written")
 	}
 }

@@ -1,44 +1,30 @@
-// enforcer.go contains the real implementation of proxy.BudgetEnforcer:
-// it checks, BEFORE the request reaches the LLM model, whether the
-// agent has already exhausted its daily budget or the token limit
-// allocated to the current task. It replaces proxy.NoopBudgetEnforcer
-// through the same interface already prepared in the proxy package —
-// no other changes needed there.
 package finops
 
 import (
 	"context"
+	"log/slog"
 
 	"nexus-gateway/internal/parser"
 )
 
-// Enforcer implements proxy.BudgetEnforcer on top of a Ledger and a
-// PolicyRegistry.
+// Enforcer is the proxy.BudgetEnforcer used by the gateway.
 type Enforcer struct {
 	policies *PolicyRegistry
 	ledger   *Ledger
 }
 
-// NewEnforcer builds an Enforcer.
 func NewEnforcer(policies *PolicyRegistry, ledger *Ledger) *Enforcer {
 	return &Enforcer{policies: policies, ledger: ledger}
 }
 
-// Authorize implements proxy.BudgetEnforcer. It uses the VERIFIED
-// identity (meta.VerifiedAgentID, populated by identity.SPIFFEValidator)
-// — never the unsafe, client-declared header — to decide whether the
-// request can proceed to the upstream.
-//
-// If no verified identity is present (e.g. a test environment using
-// proxy.NoopValidator), Enforcer applies no restriction: budget policy
-// is explicitly tied to known agents, not to anonymous requests.
+// Authorize uses the verified agent ID, never the client header. Requests
+// without a verified identity are not limited.
 func (e *Enforcer) Authorize(_ context.Context, meta *parser.RequestMeta) error {
 	agentID := meta.VerifiedAgentID
 	if agentID == "" {
 		return nil
 	}
-	policy := e.policies.For(agentID)
-	reserved, err := e.ledger.Authorize(agentID, meta.VerifiedTaskID, policy)
+	reserved, err := e.ledger.Authorize(agentID, meta.VerifiedTaskID, e.policies.For(agentID))
 	if err != nil {
 		return err
 	}
@@ -46,12 +32,41 @@ func (e *Enforcer) Authorize(_ context.Context, meta *parser.RequestMeta) error 
 	return nil
 }
 
-// Release implements proxy.BudgetReleaser: it gives back the worst-case
-// cost reserved by Authorize once the request is done. Safe to call more
-// than once.
+// Release gives back what Authorize reserved. Safe to call twice.
 func (e *Enforcer) Release(meta *parser.RequestMeta) {
 	if meta.BudgetReservedUSD > 0 {
 		e.ledger.Release(meta.VerifiedAgentID, meta.BudgetReservedUSD)
 		meta.BudgetReservedUSD = 0
 	}
+}
+
+// Recorder is the proxy.SpendRecorder used by the gateway.
+type Recorder struct {
+	ledger *Ledger
+}
+
+func NewRecorder(ledger *Ledger) *Recorder {
+	return &Recorder{ledger: ledger}
+}
+
+func (r *Recorder) RecordSpend(_ context.Context, meta *parser.RequestMeta, upstreamName string, pricePerThousandTokensUSD float64, responseBody []byte) {
+	agentID := meta.VerifiedAgentID
+	if agentID == "" {
+		return
+	}
+	tokens, ok := ExtractTokens(responseBody)
+	if !ok || tokens <= 0 {
+		return
+	}
+	costUSD := float64(tokens) / 1000 * pricePerThousandTokensUSD
+
+	r.ledger.RecordSpend(agentID, meta.VerifiedTaskID, tokens, costUSD)
+	slog.Info("nexus.finops.spend_recorded",
+		"event", "spend_recorded",
+		"agent_id", agentID,
+		"task_id", meta.VerifiedTaskID,
+		"upstream", upstreamName,
+		"tokens", tokens,
+		"cost_usd", costUSD,
+	)
 }

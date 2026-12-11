@@ -1,14 +1,10 @@
-// handler.go exposes the administrative endpoint through which an
-// agent does a one-time "bootstrap": exchanging its pre-distributed
-// secret for an ephemeral JWT-SVID. This is the only point in Nexus
-// where a long-lived secret travels — every subsequent request the
-// agent makes to upstreams uses exclusively the ephemeral token, and no
-// longer needs the original secret.
 package identity
+
+// POST /nexus/identity/token: the only place a long-lived secret is
+// sent. The agent trades it for a short-lived token.
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -17,22 +13,16 @@ import (
 	"time"
 )
 
-// TokenRequest is the JSON body accepted by the token-issuing endpoint.
 type TokenRequest struct {
 	AgentID string `json:"agent_id"`
 	Secret  string `json:"secret"`
 	TaskID  string `json:"task_id"`
-	// Scopes is optional: if omitted, the agent gets exactly the
-	// registry's AllowedScopes. If specified, every requested scope must
-	// already be in AllowedScopes (least privilege — an agent may
-	// request less than it's entitled to, never more).
-	Scopes []string `json:"scopes,omitempty"`
-	// TTLSeconds is optional; the default and maximum are controlled by
-	// the registry/Issuer (defaults to 5 minutes).
-	TTLSeconds int `json:"ttl_seconds,omitempty"`
+	// Scopes defaults to all of the agent's allowed scopes; it can ask
+	// for fewer, never more.
+	Scopes     []string `json:"scopes,omitempty"`
+	TTLSeconds int      `json:"ttl_seconds,omitempty"` // capped by the agent's max TTL
 }
 
-// TokenResponse is the JSON response carrying the issued JWT-SVID.
 type TokenResponse struct {
 	Token     string   `json:"token"`
 	SpiffeID  string   `json:"spiffe_id"`
@@ -41,32 +31,31 @@ type TokenResponse struct {
 	ExpiresAt int64    `json:"expires_at"`
 }
 
-// maxTokenRequestBytes limits the size of the token request body, so
-// huge payloads can't be sent to an authentication endpoint.
-const maxTokenRequestBytes = 1 << 16 // 64 KiB
+const maxTokenRequestBytes = 1 << 16
 
-// Default brute-force limits for the token endpoint: failed attempts
-// per client IP, and per (agent, client IP) pair, inside the window.
-const (
-	DefaultMaxFailuresPerIP    = 20
-	DefaultMaxFailuresPerAgent = 5
-	DefaultFailureWindow       = time.Minute
-)
-
-// TokenLimits groups the brute-force limiters of the token endpoint.
-// Failures are keyed by client IP (r.RemoteAddr — X-Forwarded-For is
-// deliberately not trusted) and by agent+IP, so an attacker can't lock a
-// legitimate agent out from another address.
+// TokenLimits keys failures by client IP (RemoteAddr; X-Forwarded-For is
+// not trusted) and by agent+IP, so nobody can lock an agent out from
+// another address.
 type TokenLimits struct {
 	PerIP    *FailureLimiter
 	PerAgent *FailureLimiter
 }
 
-// DefaultTokenLimits returns limiters with the default thresholds.
-func DefaultTokenLimits() TokenLimits {
+// NewTokenLimits allows perIP failures per client IP and perAgent per
+// agent+IP within window. Zero values mean 20, 5 and one minute.
+func NewTokenLimits(perIP, perAgent int, window time.Duration) TokenLimits {
+	if perIP <= 0 {
+		perIP = 20
+	}
+	if perAgent <= 0 {
+		perAgent = 5
+	}
+	if window <= 0 {
+		window = time.Minute
+	}
 	return TokenLimits{
-		PerIP:    NewFailureLimiter(DefaultMaxFailuresPerIP, DefaultFailureWindow),
-		PerAgent: NewFailureLimiter(DefaultMaxFailuresPerAgent, DefaultFailureWindow),
+		PerIP:    NewFailureLimiter(perIP, window),
+		PerAgent: NewFailureLimiter(perAgent, window),
 	}
 }
 
@@ -78,15 +67,8 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// TokenHandler builds the HTTP handler for POST /nexus/identity/token
-// with the default brute-force limits. suspension may be nil, in which
-// case NoopSuspensionChecker is used.
-func TokenHandler(registry *Registry, issuer *Issuer, suspension SuspensionChecker) http.HandlerFunc {
-	return TokenHandlerWithLimits(registry, issuer, suspension, DefaultTokenLimits())
-}
-
-// TokenHandlerWithLimits is TokenHandler with explicit limiters.
-func TokenHandlerWithLimits(registry *Registry, issuer *Issuer, suspension SuspensionChecker, limits TokenLimits) http.HandlerFunc {
+// TokenHandler serves POST /nexus/identity/token. suspension may be nil.
+func TokenHandler(registry *Registry, issuer *Issuer, suspension SuspensionChecker, limits TokenLimits) http.HandlerFunc {
 	if suspension == nil {
 		suspension = NoopSuspensionChecker{}
 	}
@@ -96,8 +78,7 @@ func TokenHandlerWithLimits(registry *Registry, issuer *Issuer, suspension Suspe
 			return
 		}
 
-		// Checked before reading the body or hashing anything, so a
-		// blocked client costs the server almost nothing.
+		// Before reading the body or hashing, so a blocked client is cheap.
 		ip := clientIP(r)
 		if blocked, wait := limits.PerIP.Blocked(ip); blocked {
 			tooManyAttempts(w, ip, "", wait)
@@ -122,16 +103,14 @@ func TokenHandlerWithLimits(registry *Registry, issuer *Issuer, suspension Suspe
 			return
 		}
 
-		// A suspended agent (kill switch) can't obtain even a new token,
-		// even if its bootstrap secret is correct — suspension is global
-		// and immediate.
+		// A suspended agent gets no new token, even with the right secret.
 		if suspended, reason := suspension.IsSuspended(req.AgentID); suspended {
 			slog.Warn("nexus.identity.token_denied_suspended",
 				"event", "token_denied_suspended",
 				"agent_id", req.AgentID,
 				"reason", reason,
 			)
-			http.Error(w, fmt.Sprintf("agent is suspended by an operator: %s", reason), http.StatusForbidden)
+			http.Error(w, "agent is suspended: "+reason, http.StatusForbidden)
 			return
 		}
 
@@ -166,8 +145,7 @@ func TokenHandlerWithLimits(registry *Registry, issuer *Issuer, suspension Suspe
 		}
 
 		ttl := time.Duration(req.TTLSeconds) * time.Second
-		maxTTL := rec.MaxTTL(registry.DefaultMaxTTL())
-		if ttl <= 0 || ttl > maxTTL {
+		if maxTTL := rec.MaxTTL(registry.DefaultMaxTTL()); ttl <= 0 || ttl > maxTTL {
 			ttl = maxTTL
 		}
 
@@ -189,25 +167,25 @@ func TokenHandlerWithLimits(registry *Registry, issuer *Issuer, suspension Suspe
 			"kid", issuer.KeyID(),
 		)
 
-		resp := TokenResponse{
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(TokenResponse{
 			Token:     token,
 			SpiffeID:  claims.Subject,
 			Scopes:    claims.Scopes,
 			IssuedAt:  claims.IssuedAt,
 			ExpiresAt: claims.ExpiresAt,
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		})
 	}
 }
 
 func tooManyAttempts(w http.ResponseWriter, ip, agentID string, wait time.Duration) {
+	retry := int(wait.Seconds()) + 1
 	slog.Warn("nexus.identity.token_rate_limited",
 		"event", "token_rate_limited",
 		"remote_ip", ip,
 		"agent_id", agentID,
-		"retry_after_seconds", int(wait.Seconds())+1,
+		"retry_after_seconds", retry,
 	)
-	w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+	w.Header().Set("Retry-After", strconv.Itoa(retry))
 	http.Error(w, "too many failed attempts, retry later", http.StatusTooManyRequests)
 }

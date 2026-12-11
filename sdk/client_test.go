@@ -10,10 +10,8 @@ import (
 	"time"
 )
 
-// newMockNexus simulates the Nexus gateway: it issues "fixture" tokens
-// (not real JWTs — the SDK client doesn't care about the format, only
-// the contract) and exposes a protected upstream that requires the
-// correct Authorization header.
+// newMockNexus fakes the gateway: it hands out opaque tokens (the SDK
+// doesn't parse them) and serves an upstream that checks Authorization.
 func newMockNexus(t *testing.T, ttl time.Duration) (*httptest.Server, *int32) {
 	t.Helper()
 	var tokenRequests int32
@@ -30,9 +28,6 @@ func newMockNexus(t *testing.T, ttl time.Duration) (*httptest.Server, *int32) {
 
 		resp := tokenResponse{
 			Token:     currentToken,
-			SpiffeID:  "spiffe://nexus.trust/agent/" + req.AgentID + "/task/" + req.TaskID,
-			Scopes:    req.Scopes,
-			IssuedAt:  time.Now().Unix(),
 			ExpiresAt: time.Now().Add(ttl).Unix(),
 		}
 		w.Header().Set("Content-Type", "application/json")

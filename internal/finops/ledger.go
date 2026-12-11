@@ -1,43 +1,27 @@
-// ledger.go tracks, in memory, each agent's real consumption: how much
-// it has spent today (reset on UTC day rollover) and how many tokens it
-// has used in each task (task_id) — the dimension an agent caught in a
-// recurring hallucination loop can blow up quickly.
-//
-// Scaling note: Ledger lives in a single process's memory. Multiple
-// Nexus instances running in parallel would need a shared store (e.g.
-// Redis), but the architecture (the Authorize/RecordSpend interfaces)
-// stays the same.
 package finops
 
 import (
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 )
 
-// taskUsage tracks the tokens consumed by a single task (task_id).
-type taskUsage struct {
-	tokens int
-}
-
-// agentState is an agent's daily state.
 type agentState struct {
-	day      string // "2006-01-02" in UTC
-	spentUSD float64
-	// reservedUSD is the worst-case cost of requests currently in flight
-	// (see AgentPolicy.MaxCostPerRequestUSD).
-	reservedUSD float64
-	tasks       map[string]*taskUsage
+	day         string // UTC, "2006-01-02"
+	spentUSD    float64
+	reservedUSD float64        // held by requests in flight
+	taskTokens  map[string]int // task_id -> tokens
 }
 
-// Ledger is the consumption ledger, safe for concurrent access.
+// Ledger tracks spend in memory. It resets per agent when the UTC day
+// changes. Several gateway instances would need a shared store.
 type Ledger struct {
 	mu     sync.Mutex
 	agents map[string]*agentState
-	now    func() time.Time // injectable in tests
+	now    func() time.Time
 }
 
-// NewLedger builds an empty Ledger.
 func NewLedger() *Ledger {
 	return &Ledger{
 		agents: make(map[string]*agentState),
@@ -45,28 +29,23 @@ func NewLedger() *Ledger {
 	}
 }
 
-// ensureFreshLocked returns the agent's current state, automatically
-// resetting it if the UTC day has rolled over. The caller must hold
-// l.mu.
+// ensureFreshLocked returns today's state for the agent. Hold l.mu.
 func (l *Ledger) ensureFreshLocked(agentID string) *agentState {
 	today := l.now().UTC().Format("2006-01-02")
 	st, ok := l.agents[agentID]
 	if !ok || st.day != today {
-		st = &agentState{day: today, tasks: make(map[string]*taskUsage)}
+		st = &agentState{day: today, taskTokens: make(map[string]int)}
 		l.agents[agentID] = st
 	}
 	return st
 }
 
-// budgetEpsilon absorbs float accumulation error (ten additions of 0.1
-// don't sum to exactly 1.0).
+// budgetEpsilon absorbs float error (ten times 0.1 isn't exactly 1.0).
 const budgetEpsilon = 1e-9
 
-// Authorize is the "hard" pre-request check: it rejects immediately,
-// before contacting any LLM, if the agent has already exhausted its
-// daily budget or the token limit for the current task. If the policy
-// sets MaxCostPerRequestUSD, the returned amount has been reserved
-// atomically with the check and must be given back with Release.
+// Authorize fails if the daily budget or the task's token limit is used
+// up. Otherwise it may reserve MaxCostPerRequestUSD, which the caller
+// must give back with Release.
 func (l *Ledger) Authorize(agentID, taskID string, policy AgentPolicy) (reservedUSD float64, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -80,13 +59,9 @@ func (l *Ledger) Authorize(agentID, taskID string, policy AgentPolicy) (reserved
 		)
 	}
 
-	if policy.MaxTokensPerTask > 0 {
-		if tu, ok := st.tasks[taskID]; ok && tu.tokens >= policy.MaxTokensPerTask {
-			return 0, fmt.Errorf(
-				"finops: token limit reached for this task (agent %q, task %q: %d of %d tokens) — possible recurring hallucination loop",
-				agentID, taskID, tu.tokens, policy.MaxTokensPerTask,
-			)
-		}
+	if used := st.taskTokens[taskID]; policy.MaxTokensPerTask > 0 && used >= policy.MaxTokensPerTask {
+		return 0, fmt.Errorf("finops: task token limit reached (agent %q, task %q: %d of %d tokens)",
+			agentID, taskID, used, policy.MaxTokensPerTask)
 	}
 
 	if policy.DailyBudgetUSD > 0 && policy.MaxCostPerRequestUSD > 0 {
@@ -96,8 +71,6 @@ func (l *Ledger) Authorize(agentID, taskID string, policy AgentPolicy) (reserved
 	return 0, nil
 }
 
-// Release returns a reservation made by Authorize once the request has
-// finished (its real cost, if any, has been recorded with RecordSpend).
 func (l *Ledger) Release(agentID string, reservedUSD float64) {
 	if reservedUSD <= 0 {
 		return
@@ -112,27 +85,24 @@ func (l *Ledger) Release(agentID string, reservedUSD float64) {
 	}
 }
 
-// RecordSpend accumulates the cost and tokens of a completed call. It's
-// called after the LLM's response has been received (only then is the
-// real consumption known), so the agent's *next* request is evaluated
-// correctly by Authorize.
 func (l *Ledger) RecordSpend(agentID, taskID string, tokens int, costUSD float64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-
 	st := l.ensureFreshLocked(agentID)
 	st.spentUSD += costUSD
-
-	tu, ok := st.tasks[taskID]
-	if !ok {
-		tu = &taskUsage{}
-		st.tasks[taskID] = tu
-	}
-	tu.tokens += tokens
+	st.taskTokens[taskID] += tokens
 }
 
-// AgentUsageSnapshot is an immutable copy of an agent's state, used by
-// the dashboard/API to expose current consumption.
+// Spent returns what the agent has spent on the day of its last request.
+func (l *Ledger) Spent(agentID string) float64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if st, ok := l.agents[agentID]; ok {
+		return st.spentUSD
+	}
+	return 0
+}
+
 type AgentUsageSnapshot struct {
 	AgentID    string         `json:"agent_id"`
 	Date       string         `json:"date"`
@@ -140,24 +110,16 @@ type AgentUsageSnapshot struct {
 	TaskTokens map[string]int `json:"task_tokens"`
 }
 
-// Snapshot returns a copy of the current state of every agent known to
-// the ledger (that has had at least one authorized or recorded request
-// today).
 func (l *Ledger) Snapshot() []AgentUsageSnapshot {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-
 	out := make([]AgentUsageSnapshot, 0, len(l.agents))
 	for agentID, st := range l.agents {
-		tasks := make(map[string]int, len(st.tasks))
-		for taskID, tu := range st.tasks {
-			tasks[taskID] = tu.tokens
-		}
 		out = append(out, AgentUsageSnapshot{
 			AgentID:    agentID,
 			Date:       st.day,
 			SpentUSD:   st.spentUSD,
-			TaskTokens: tasks,
+			TaskTokens: maps.Clone(st.taskTokens),
 		})
 	}
 	return out

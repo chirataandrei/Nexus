@@ -60,7 +60,7 @@ func TestKeyRotation_PersistedKeySurvivesRestartAndRetiredKeyStillVerifies(t *te
 
 	// "Process 1" issues a token with the persisted key.
 	priv1, _, _ := keystore.LoadOrCreate(keyPath)
-	iss1, _ := NewIssuerWithKey("nexus.trust", time.Minute, priv1)
+	iss1, _ := NewIssuer("nexus.trust", time.Minute, priv1)
 	tok, _, _ := iss1.IssueSVID("agent-1", "task-1", nil, time.Minute)
 	if TokenKeyID(tok) != iss1.KeyID() || iss1.KeyID() == "" {
 		t.Fatalf("token kid = %q, want %q", TokenKeyID(tok), iss1.KeyID())
@@ -68,7 +68,7 @@ func TestKeyRotation_PersistedKeySurvivesRestartAndRetiredKeyStillVerifies(t *te
 
 	// "Process 2" (restart): same key file, token still verifies.
 	priv2, created, _ := keystore.LoadOrCreate(keyPath)
-	iss2, _ := NewIssuerWithKey("nexus.trust", time.Minute, priv2)
+	iss2, _ := NewIssuer("nexus.trust", time.Minute, priv2)
 	v := NewSPIFFEValidator(iss2.PublicKey(), "nexus.trust", nil)
 	req := bearerReq(tok)
 	if created {
@@ -80,7 +80,7 @@ func TestKeyRotation_PersistedKeySurvivesRestartAndRetiredKeyStillVerifies(t *te
 
 	// Rotation: a brand-new key is current; the old one is retired.
 	newPub, newPriv, _ := ed25519.GenerateKey(nil)
-	issNew, _ := NewIssuerWithKey("nexus.trust", time.Minute, newPriv)
+	issNew, _ := NewIssuer("nexus.trust", time.Minute, newPriv)
 	vNew := NewSPIFFEValidator(newPub, "nexus.trust", nil)
 	req = bearerReq(tok)
 	if err := vNew.Validate(context.Background(), metaFor(req, ""), req); err == nil {
@@ -146,7 +146,7 @@ func TestFailureLimiter_BlocksAfterMaxAndRecovers(t *testing.T) {
 func TestTokenHandler_BruteForceIsRateLimitedEvenWithCorrectSecretLater(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandlerWithLimits(reg, iss, nil, TokenLimits{
+	handler := TokenHandler(reg, iss, nil, TokenLimits{
 		PerIP:    NewFailureLimiter(100, time.Minute),
 		PerAgent: NewFailureLimiter(3, time.Minute),
 	})
@@ -167,7 +167,7 @@ func TestTokenHandler_BruteForceIsRateLimitedEvenWithCorrectSecretLater(t *testi
 func TestTokenHandler_PerIPLimitCoversAgentEnumeration(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandlerWithLimits(reg, iss, nil, TokenLimits{
+	handler := TokenHandler(reg, iss, nil, TokenLimits{
 		PerIP:    NewFailureLimiter(5, time.Minute),
 		PerAgent: NewFailureLimiter(5, time.Minute),
 	})
@@ -183,7 +183,7 @@ func TestTokenHandler_PerIPLimitCoversAgentEnumeration(t *testing.T) {
 func TestTokenHandler_SuccessResetsAgentCounter(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandlerWithLimits(reg, iss, nil, TokenLimits{
+	handler := TokenHandler(reg, iss, nil, TokenLimits{
 		PerIP:    NewFailureLimiter(100, time.Minute),
 		PerAgent: NewFailureLimiter(3, time.Minute),
 	})

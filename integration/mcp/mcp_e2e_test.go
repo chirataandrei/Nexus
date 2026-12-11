@@ -5,10 +5,9 @@
 //
 //	cd integration/mcp && GOWORK=off go test -count=1 ./...
 //
-// What it proves: the message shapes the gateway recognises are the ones a
-// real MCP client and server exchange — initialize, notifications, tools/list,
-// tools/call over the Streamable HTTP transport (including SSE responses) —
-// and per-tool scopes are enforced on real traffic.
+// It checks that the gateway recognizes what a real MCP client and server
+// send (initialize, notifications, tools/list, tools/call over Streamable
+// HTTP, SSE included) and that per-tool scopes hold on that traffic.
 package mcp_e2e
 
 import (

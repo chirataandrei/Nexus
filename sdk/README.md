@@ -1,8 +1,8 @@
 # Nexus SDK (Go)
 
-A Go client for [Nexus Trust Protocol](../README.md). It removes the need for an agent to manage its own long-lived secrets or token-refresh logic — the client does identity "bootstrap" once, caches the token, and refreshes it automatically before it expires.
+A Go client for the [Nexus gateway](../README.md). It trades the agent's secret for a token, caches it, refreshes it before it expires and attaches it to your requests.
 
-An independent Go module, with no dependency on the Nexus server's code — just `net/http` and the standard library.
+It's a separate module that only uses the standard library and doesn't import the gateway's code.
 
 ## Installation
 
@@ -51,7 +51,7 @@ go run ./examples/basic -base-url http://localhost:8080 -agent-id agent-demo-1 -
 
 ## Plugging into an existing SDK (e.g. the OpenAI client)
 
-`Client.HTTPClient()` returns a full `*http.Client` that injects and refreshes the token automatically on every request sent through it — you can hand it directly to any SDK that accepts a custom `*http.Client`:
+`Client.HTTPClient()` returns an `*http.Client` that adds the token to every request, so you can pass it to any SDK that accepts one:
 
 ```go
 nexusClient := nexussdk.New(baseURL, agentID, secret, taskID)
@@ -75,9 +75,9 @@ openaiClient := openai.NewClient(
 | `client.Do(req)` | Executes an HTTP request through Nexus with the token attached. |
 | `client.HTTPClient()` | Returns a drop-in `*http.Client` with automatic token attachment. |
 
-## Guarantees and limitations
+## Notes
 
-- The token is automatically refreshed 30 seconds before it expires — no request should fail because of an expiration happening mid-request.
-- The client is safe for concurrent use (a single `Client` can be used from multiple goroutines at once).
-- A `Client` corresponds to a single `(agent_id, task_id)`. For different tasks of the same agent, build separate `Client` instances (Nexus JWT-SVIDs are strictly tied to a single task).
-- The bootstrap secret remains the caller's responsibility — the SDK doesn't persist it, doesn't log it, and only ever sends it to the configured gateway's token endpoint.
+- Tokens are refreshed 30 seconds before they expire.
+- A `Client` is safe to share between goroutines.
+- A `Client` is bound to one `(agent_id, task_id)`, because tokens are. Use one client per task.
+- The SDK never stores or logs the secret. It only sends it to the gateway's token endpoint.

@@ -11,10 +11,11 @@ func TestParse_RESTRequest(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/v1/openai/models", nil)
 	req.Header.Set("X-Nexus-Agent-Id", "agent-123")
 
-	meta, body, err := Parse(req)
+	meta, err := Parse(req)
 	if err != nil {
 		t.Fatalf("Parse returned an unexpected error: %v", err)
 	}
+	body := meta.RequestBody
 	if meta.Protocol != ProtocolREST {
 		t.Errorf("protocol = %q, want %q", meta.Protocol, ProtocolREST)
 	}
@@ -31,10 +32,11 @@ func TestParse_JSONRPCRequest_GenericNonMCPMethod(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/internal/rpc", strings.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 
-	meta, body, err := Parse(req)
+	meta, err := Parse(req)
 	if err != nil {
 		t.Fatalf("Parse returned an unexpected error: %v", err)
 	}
+	body := meta.RequestBody
 	if meta.Protocol != ProtocolJSONRPC {
 		t.Fatalf("protocol = %q, want %q", meta.Protocol, ProtocolJSONRPC)
 	}
@@ -54,10 +56,11 @@ func TestParse_MCPToolsCall_DetectedAsMCPWithToolName(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/internal/mcp", strings.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 
-	meta, body, err := Parse(req)
+	meta, err := Parse(req)
 	if err != nil {
 		t.Fatalf("Parse returned an unexpected error: %v", err)
 	}
+	body := meta.RequestBody
 	if meta.Protocol != ProtocolMCP {
 		t.Fatalf("protocol = %q, want %q", meta.Protocol, ProtocolMCP)
 	}
@@ -76,7 +79,7 @@ func TestParse_MCPToolsList_DetectedAsMCPWithoutToolName(t *testing.T) {
 	payload := `{"jsonrpc":"2.0","method":"tools/list","id":"1"}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/internal/mcp", strings.NewReader(payload))
 
-	meta, _, err := Parse(req)
+	meta, err := Parse(req)
 	if err != nil {
 		t.Fatalf("Parse returned an unexpected error: %v", err)
 	}
@@ -92,7 +95,7 @@ func TestParse_RedactsSensitiveHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/v1/openai/models", nil)
 	req.Header.Set("Authorization", "Bearer super-secret-token")
 
-	meta, _, err := Parse(req)
+	meta, err := Parse(req)
 	if err != nil {
 		t.Fatalf("Parse returned an unexpected error: %v", err)
 	}
@@ -104,7 +107,7 @@ func TestParse_RedactsSensitiveHeaders(t *testing.T) {
 func TestParse_MalformedJSONIsTreatedAsREST(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/openai/chat", strings.NewReader(`{not-json`))
 
-	meta, _, err := Parse(req)
+	meta, err := Parse(req)
 	if err != nil {
 		t.Fatalf("Parse returned an unexpected error: %v", err)
 	}
@@ -118,7 +121,7 @@ func TestParse_JSONRPCBatchIsFlagged(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"delete_email"}}]`
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("  "+payload))
 
-	meta, _, err := Parse(req)
+	meta, err := Parse(req)
 	if err != nil {
 		t.Fatalf("Parse returned an unexpected error: %v", err)
 	}
@@ -133,7 +136,7 @@ func TestParse_JSONRPCBatchIsFlagged(t *testing.T) {
 func TestParse_PlainJSONArrayIsNotABatch(t *testing.T) {
 	for _, payload := range []string{`[1,2,3]`, `[{"a":1}]`, `[]`, `[not json`} {
 		req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(payload))
-		meta, _, err := Parse(req)
+		meta, err := Parse(req)
 		if err != nil {
 			t.Fatalf("Parse(%s) error: %v", payload, err)
 		}

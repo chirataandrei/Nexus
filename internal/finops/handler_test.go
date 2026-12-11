@@ -133,7 +133,7 @@ func TestDashboardHandler_ServesHTML(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
 		t.Errorf("Content-Type = %q", ct)
 	}
-	if !bytes.Contains(rec.Body.Bytes(), []byte("Nexus Trust Protocol")) {
+	if !bytes.Contains(rec.Body.Bytes(), []byte("Nexus FinOps")) {
 		t.Error("the HTML page should contain the dashboard's title")
 	}
 }

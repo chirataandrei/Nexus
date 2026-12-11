@@ -1,16 +1,8 @@
-// Package nexussdk is the official client SDK for Nexus Trust
-// Protocol. It's a separate Go module with no dependency on the
-// gateway server's code — any team can add it to an existing agent in
-// a few lines of code, without needing to know how Nexus works
-// internally.
-//
-// What it does: it automatically handles identity "bootstrap"
-// (exchanging the secret for an ephemeral JWT-SVID), caches the token,
-// refreshes it on its own before it expires, and attaches it to every
-// HTTP request — either directly (Client.Do), or as a drop-in
-// *http.Client (Client.HTTPClient) that can replace the HTTP transport
-// of any existing SDK (e.g. the official OpenAI/Anthropic client) with
-// no other code changes.
+// Package nexussdk is a Go client for the Nexus gateway. It trades the
+// agent's secret for a token, caches it, refreshes it before it expires
+// and adds it to every request, either through Client.Do or through the
+// *http.Client from Client.HTTPClient, which can be handed to another
+// SDK (OpenAI, Anthropic, ...).
 package nexussdk
 
 import (
@@ -25,13 +17,10 @@ import (
 	"time"
 )
 
-// defaultRefreshSkew is the safety margin within which a token is
-// considered "about to expire" and refreshed ahead of time, so no real
-// request ever fails because of an expiration happening mid-request.
+// Tokens are refreshed this long before they expire.
 const defaultRefreshSkew = 30 * time.Second
 
-// Client is the Nexus client: one instance per (agent, task). It's safe
-// for concurrent use.
+// Client is bound to one agent and one task. Safe for concurrent use.
 type Client struct {
 	baseURL    string
 	agentID    string
@@ -46,11 +35,9 @@ type Client struct {
 	expiresAt time.Time
 }
 
-// Option configures an optional Client setting at construction time.
 type Option func(*Client)
 
-// WithHTTPClient sets the base HTTP client used to talk to Nexus and to
-// the upstreams. Defaults to http.DefaultClient.
+// WithHTTPClient replaces http.DefaultClient.
 func WithHTTPClient(c *http.Client) Option {
 	return func(cl *Client) {
 		if c != nil {
@@ -59,26 +46,19 @@ func WithHTTPClient(c *http.Client) Option {
 	}
 }
 
-// WithScopes explicitly requests a subset of scopes when issuing the
-// token (must be a subset of the agent's allowed_scopes in the Nexus
-// registry — otherwise the token request is rejected). If not set, the
-// agent gets all of its allowed scopes.
+// WithScopes asks for fewer scopes than the agent is allowed. By default
+// the token gets all of them.
 func WithScopes(scopes ...string) Option {
 	return func(cl *Client) { cl.scopes = scopes }
 }
 
-// WithTTL requests a specific TTL for issued tokens (still capped by
-// the server's policy). If not set, the server's default is used
-// (typically 5 minutes).
+// WithTTL asks for a token lifetime; the gateway may cap it.
 func WithTTL(d time.Duration) Option {
 	return func(cl *Client) { cl.ttl = d }
 }
 
-// New builds a Nexus Client. baseURL is the gateway's address (e.g.
-// "https://nexus.your-company.com"), agentID/secret are the ones an
-// administrator registered in Nexus's agent registry, and taskID
-// identifies the agent's current task (a Nexus JWT-SVID is strictly
-// tied to a single task).
+// New returns a client for the gateway at baseURL. agentID and secret
+// come from the gateway's agent registry.
 func New(baseURL, agentID, secret, taskID string, opts ...Option) *Client {
 	c := &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),
@@ -93,10 +73,8 @@ func New(baseURL, agentID, secret, taskID string, opts ...Option) *Client {
 	return c
 }
 
-// tokenRequest/tokenResponse mirror the JSON shape of the gateway's
-// POST /nexus/identity/token endpoint. The SDK doesn't import the
-// server's package — it just knows the wire protocol, exactly like any
-// independent HTTP client would.
+// Wire format of POST /nexus/identity/token. The SDK deliberately doesn't
+// import the server's packages.
 type tokenRequest struct {
 	AgentID    string   `json:"agent_id"`
 	Secret     string   `json:"secret"`
@@ -106,18 +84,12 @@ type tokenRequest struct {
 }
 
 type tokenResponse struct {
-	Token     string   `json:"token"`
-	SpiffeID  string   `json:"spiffe_id"`
-	Scopes    []string `json:"scopes"`
-	IssuedAt  int64    `json:"issued_at"`
-	ExpiresAt int64    `json:"expires_at"`
+	Token     string `json:"token"`
+	ExpiresAt int64  `json:"expires_at"`
 }
 
-// Token returns a valid JWT-SVID, automatically refreshing it if it's
-// missing or about to expire. You normally don't need to call this
-// directly — Do and HTTPClient use it internally — but it's exported
-// for cases where a caller needs the raw token (e.g. for a transport
-// other than net/http).
+// Token returns a valid token, fetching a new one when needed. Do and
+// HTTPClient call it for you.
 func (c *Client) Token(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -171,10 +143,8 @@ func (c *Client) refreshLocked(ctx context.Context) (string, error) {
 	return c.token, nil
 }
 
-// Do executes an HTTP request through Nexus, automatically attaching a
-// valid JWT-SVID to the Authorization header. req.URL should target the
-// Nexus gateway (e.g. baseURL + "/v1/openai/..."), not the upstream
-// directly.
+// Do sends req with the token attached. req.URL should point at the
+// gateway, e.g. baseURL + "/v1/openai/...".
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	token, err := c.Token(req.Context())
 	if err != nil {
@@ -184,12 +154,8 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	return c.httpClient.Do(req)
 }
 
-// HTTPClient returns a full *http.Client — a drop-in replacement —
-// that automatically attaches and refreshes the Nexus token on every
-// request sent through it. Useful for "plugging" Nexus into an
-// existing SDK that accepts a custom *http.Client/http.RoundTripper
-// (e.g. the official OpenAI client:
-// openai.NewClient(option.WithHTTPClient(nexusClient.HTTPClient()))).
+// HTTPClient returns an *http.Client that adds the token to every
+// request, e.g. openai.NewClient(option.WithHTTPClient(c.HTTPClient())).
 func (c *Client) HTTPClient() *http.Client {
 	base := c.httpClient.Transport
 	if base == nil {
@@ -211,8 +177,7 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Clone the request before modifying headers — a RoundTripper
-	// shouldn't mutate the caller's original request.
+	// A RoundTripper must not modify the caller's request.
 	cloned := req.Clone(req.Context())
 	cloned.Header.Set("Authorization", "Bearer "+token)
 	return t.base.RoundTrip(cloned)
