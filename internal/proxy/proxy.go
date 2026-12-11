@@ -43,10 +43,10 @@ type route struct {
 
 type Server struct {
 	cfg       *config.Config
+	routes    []route // longest prefix first
 	validator Validator
 	budget    BudgetEnforcer
 	audit     logging.AuditSink
-	handler   http.Handler
 }
 
 // NewServer builds the gateway. Any nil hook gets a no-op default (and
@@ -93,91 +93,79 @@ func NewServer(cfg *config.Config, validator Validator, budget BudgetEnforcer, s
 		return len(routes[i].prefix) > len(routes[j].prefix)
 	})
 
-	s := &Server{cfg: cfg, validator: validator, budget: budget, audit: audit}
-	s.handler = s.buildHandler(routes)
-	return s, nil
+	return &Server{cfg: cfg, routes: routes, validator: validator, budget: budget, audit: audit}, nil
 }
 
-func (s *Server) Handler() http.Handler {
-	return s.handler
-}
+func (s *Server) Handler() http.Handler { return s }
 
-func (s *Server) buildHandler(routes []route) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 
-		if s.cfg.MaxBodyBytes > 0 {
-			r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+	if s.cfg.MaxBodyBytes > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+	}
+
+	meta, err := parser.Parse(r)
+	if err != nil {
+		http.Error(w, "invalid or oversized request body", http.StatusBadRequest)
+		return
+	}
+
+	// Scopes are checked per call, so a batch can't be authorized.
+	if meta.IsBatch {
+		s.audit.RecordRejection(meta, "jsonrpc_batch_not_supported")
+		http.Error(w, "JSON-RPC batch requests are not supported; send each call separately", http.StatusBadRequest)
+		return
+	}
+
+	rt := matchRoute(s.routes, r.URL.Path)
+	if rt == nil {
+		s.audit.RecordRejection(meta, "no_matching_upstream")
+		http.Error(w, "no upstream configured for this path", http.StatusNotFound)
+		return
+	}
+
+	meta.UpstreamName = rt.name
+	meta.RequiredScope = rt.requiredScope
+	if scope, ok := rt.toolScopes[meta.MCPTool]; ok && meta.MCPTool != "" {
+		meta.RequiredScope = scope
+	}
+
+	ctx := r.Context()
+	if err := s.validator.Validate(ctx, meta, r); err != nil {
+		s.audit.RecordRejection(meta, "identity_validation_failed: "+err.Error())
+		http.Error(w, "invalid or expired identity", http.StatusUnauthorized)
+		return
+	}
+
+	if err := s.budget.Authorize(ctx, meta); err != nil {
+		s.audit.RecordRejection(meta, "budget_exceeded: "+err.Error())
+		http.Error(w, "budget limit reached for this agent", http.StatusTooManyRequests)
+		return
+	}
+
+	defer s.budget.Release(meta)
+
+	// Written before forwarding, so a fail-closed sink can veto the call.
+	if err := s.audit.RecordRequest(meta, rt.name); err != nil {
+		http.Error(w, "audit log unavailable; request refused", http.StatusServiceUnavailable)
+		return
+	}
+
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+
+	// ModifyResponse only sees the response, so meta rides on the context.
+	req := r.Clone(context.WithValue(ctx, metaKey{}, meta))
+	if rt.stripPrefix {
+		req.URL.Path = strings.TrimPrefix(r.URL.Path, rt.prefix)
+		if req.URL.Path == "" {
+			req.URL.Path = "/"
 		}
+	}
 
-		meta, _, err := parser.Parse(r)
-		if err != nil {
-			http.Error(w, "invalid or oversized request body", http.StatusBadRequest)
-			return
-		}
+	rt.proxy.ServeHTTP(rec, req)
 
-		// Scopes are checked per call, so a batch can't be authorized.
-		if meta.IsBatch {
-			s.audit.RecordRejection(meta, "jsonrpc_batch_not_supported")
-			http.Error(w, "JSON-RPC batch requests are not supported; send each call separately", http.StatusBadRequest)
-			return
-		}
-
-		rt := matchRoute(routes, r.URL.Path)
-		if rt == nil {
-			s.audit.RecordRejection(meta, "no_matching_upstream")
-			http.Error(w, "no upstream configured for this path", http.StatusNotFound)
-			return
-		}
-
-		meta.UpstreamName = rt.name
-		meta.RequiredScope = rt.requiredScope
-		if scope, ok := rt.toolScopes[meta.MCPTool]; ok && meta.MCPTool != "" {
-			meta.RequiredScope = scope
-		}
-
-		ctx := r.Context()
-		if err := s.validator.Validate(ctx, meta, r); err != nil {
-			s.audit.RecordRejection(meta, "identity_validation_failed: "+err.Error())
-			http.Error(w, "invalid or expired identity", http.StatusUnauthorized)
-			return
-		}
-
-		if err := s.budget.Authorize(ctx, meta); err != nil {
-			s.audit.RecordRejection(meta, "budget_exceeded: "+err.Error())
-			http.Error(w, "budget limit reached for this agent", http.StatusTooManyRequests)
-			return
-		}
-
-		if rel, ok := s.budget.(BudgetReleaser); ok {
-			defer rel.Release(meta)
-		}
-
-		// Written before forwarding, so a fail-closed sink can veto the call.
-		if strict, ok := s.audit.(logging.StrictRequestRecorder); ok {
-			if err := strict.RecordRequestStrict(meta, rt.name); err != nil {
-				http.Error(w, "audit log unavailable; request refused", http.StatusServiceUnavailable)
-				return
-			}
-		} else {
-			s.audit.RecordRequest(meta, rt.name)
-		}
-
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-
-		// ModifyResponse only sees the response, so meta rides on the context.
-		req := r.Clone(context.WithValue(ctx, metaKey{}, meta))
-		if rt.stripPrefix {
-			req.URL.Path = strings.TrimPrefix(r.URL.Path, rt.prefix)
-			if req.URL.Path == "" {
-				req.URL.Path = "/"
-			}
-		}
-
-		rt.proxy.ServeHTTP(rec, req)
-
-		s.audit.RecordResponse(meta, rt.name, rec.status, time.Since(start).Milliseconds())
-	})
+	s.audit.RecordResponse(meta, rt.name, rec.status, time.Since(start).Milliseconds())
 }
 
 type metaKey struct{}

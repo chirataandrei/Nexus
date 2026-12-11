@@ -8,8 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-
-	"nexus-gateway/internal/keystore"
 )
 
 const maxControlRequestBytes = 1 << 16
@@ -166,21 +164,14 @@ func RevokeHandler(revoker TokenRevoker, chain *Chain) http.HandlerFunc {
 	}
 }
 
-// VerifyHandler serves GET /nexus/compliance/verify. With anchorPath set
-// it also checks the signed anchors, which is what catches a full rewrite.
-func VerifyHandler(path, anchorPath string, keys keystore.PublicKeySet) http.HandlerFunc {
+// VerifyHandler serves GET /nexus/compliance/verify.
+func VerifyHandler(chain *Chain) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed, use GET", http.StatusMethodNotAllowed)
 			return
 		}
-		n, err := VerifyChain(path)
-		anchored := 0
-		if err == nil && anchorPath != "" {
-			var anchors []Anchor
-			anchors, err = VerifyAnchors(path, anchorPath, keys)
-			anchored = len(anchors)
-		}
+		n, anchored, err := chain.Verify()
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "verified_records": n, "error": err.Error()})
 			return

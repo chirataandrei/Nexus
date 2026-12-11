@@ -39,11 +39,10 @@ type policiesFile struct {
 }
 
 type PolicyRegistry struct {
-	mu                      sync.RWMutex
-	defaultDailyBudgetUSD   float64
-	defaultMaxTokensPerTask int
-	defaultMaxCostPerReqUSD float64
-	agents                  map[string]AgentPolicy
+	defaults AgentPolicy // read-only after load
+
+	mu     sync.RWMutex
+	agents map[string]AgentPolicy
 }
 
 func LoadPolicyRegistry(path string) (*PolicyRegistry, error) {
@@ -51,17 +50,18 @@ func LoadPolicyRegistry(path string) (*PolicyRegistry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("finops: cannot read policies %s: %w", path, err)
 	}
-
 	var f policiesFile
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, fmt.Errorf("finops: invalid JSON in %s: %w", path, err)
 	}
 
 	r := &PolicyRegistry{
-		defaultDailyBudgetUSD:   f.DefaultDailyBudgetUSD,
-		defaultMaxTokensPerTask: f.DefaultMaxTokensPerTask,
-		defaultMaxCostPerReqUSD: f.DefaultMaxCostPerReqUSD,
-		agents:                  make(map[string]AgentPolicy, len(f.Agents)),
+		defaults: AgentPolicy{
+			DailyBudgetUSD:       f.DefaultDailyBudgetUSD,
+			MaxTokensPerTask:     f.DefaultMaxTokensPerTask,
+			MaxCostPerRequestUSD: f.DefaultMaxCostPerReqUSD,
+		},
+		agents: make(map[string]AgentPolicy, len(f.Agents)),
 	}
 	for _, p := range f.Agents {
 		if p.AgentID == "" {
@@ -72,20 +72,16 @@ func LoadPolicyRegistry(path string) (*PolicyRegistry, error) {
 	return r, nil
 }
 
-// For returns the agent's policy, or one built from the defaults.
+// For returns the agent's policy, or the defaults.
 func (r *PolicyRegistry) For(agentID string) AgentPolicy {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	if p, ok := r.agents[agentID]; ok {
-		return effective(p)
+	p, ok := r.agents[agentID]
+	r.mu.RUnlock()
+	if !ok {
+		p = r.defaults
+		p.AgentID = agentID
 	}
-	return effective(AgentPolicy{
-		AgentID:              agentID,
-		DailyBudgetUSD:       r.defaultDailyBudgetUSD,
-		MaxTokensPerTask:     r.defaultMaxTokensPerTask,
-		MaxCostPerRequestUSD: r.defaultMaxCostPerReqUSD,
-	})
+	return effective(p)
 }
 
 // Upsert changes a policy in memory only; a restart reloads the file.
@@ -96,27 +92,23 @@ func (r *PolicyRegistry) Upsert(p AgentPolicy) error {
 	if p.DailyBudgetUSD < 0 || p.MaxTokensPerTask < 0 || p.MaxCostPerRequestUSD < 0 {
 		return fmt.Errorf("finops: policy values cannot be negative")
 	}
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.agents[p.AgentID] = p
 	return nil
 }
 
-func (r *PolicyRegistry) DefaultMaxCostPerRequestUSD() float64 {
+// Defaults are the values from the file, before effective() fills in a
+// reservation.
+func (r *PolicyRegistry) Defaults() AgentPolicy { return r.defaults }
+
+// Agents returns the explicit per-agent policies.
+func (r *PolicyRegistry) Agents() []AgentPolicy {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.defaultMaxCostPerReqUSD
-}
-
-func (r *PolicyRegistry) All() (defaults AgentPolicy, agents []AgentPolicy) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	defaults = AgentPolicy{DailyBudgetUSD: r.defaultDailyBudgetUSD, MaxTokensPerTask: r.defaultMaxTokensPerTask, MaxCostPerRequestUSD: r.defaultMaxCostPerReqUSD}
-	agents = make([]AgentPolicy, 0, len(r.agents))
+	out := make([]AgentPolicy, 0, len(r.agents))
 	for _, p := range r.agents {
-		agents = append(agents, p)
+		out = append(out, p)
 	}
-	return defaults, agents
+	return out
 }

@@ -23,7 +23,7 @@ func newTestIssuer(t *testing.T, trustDomain string) *Issuer {
 }
 
 func metaFor(req *http.Request, requiredScope string) *parser.RequestMeta {
-	meta, _, _ := parser.Parse(req)
+	meta, _ := parser.Parse(req)
 	meta.RequiredScope = requiredScope
 	return meta
 }

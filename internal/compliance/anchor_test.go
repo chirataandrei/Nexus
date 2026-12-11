@@ -253,11 +253,11 @@ func TestSink_FailClosedVetoesRequestOnWriteError(t *testing.T) {
 
 	_ = c.file.Close() // every Append now fails
 
-	if err := sink.RecordRequestStrict(meta, "up"); err != nil {
+	if err := sink.RecordRequest(meta, "up"); err != nil {
 		t.Errorf("fail-open (default) must not veto: %v", err)
 	}
 	sink.SetFailClosed(true)
-	if err := sink.RecordRequestStrict(meta, "up"); err == nil {
+	if err := sink.RecordRequest(meta, "up"); err == nil {
 		t.Error("fail-closed must veto when the record can't be written")
 	}
 }

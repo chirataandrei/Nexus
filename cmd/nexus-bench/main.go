@@ -162,6 +162,6 @@ func main() {
 // measures the gateway's work rather than terminal I/O.
 type discard struct{}
 
-func (discard) RecordRequest(*parser.RequestMeta, string)              {}
+func (discard) RecordRequest(*parser.RequestMeta, string) error        { return nil }
 func (discard) RecordRejection(*parser.RequestMeta, string)            {}
 func (discard) RecordResponse(*parser.RequestMeta, string, int, int64) {}

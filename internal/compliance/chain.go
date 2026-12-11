@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -119,18 +120,37 @@ func (c *Chain) Close() error {
 // Append fills in Sequence, Timestamp, PrevHash and Hash, writes the
 // record and returns once it has been fsynced.
 func (c *Chain) Append(rec Record) (Record, error) {
+	rec, err := c.write(rec)
+	if err != nil {
+		return rec, err
+	}
+	if err := c.waitDurable(rec.Sequence); err != nil {
+		return rec, err
+	}
+
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a := c.anchor; a != nil && a.every > 0 && rec.Sequence%a.every == 0 {
+		if err := c.anchorLocked(); err != nil {
+			slog.Error("nexus.compliance.anchor_failed", "event", "anchor_failed", "error", err.Error())
+		}
+	}
+	return rec, nil
+}
+
+// write appends rec to the file without waiting for fsync. seq and
+// lastHash only move after a successful write, so a failure leaves no gap.
+func (c *Chain) write(rec Record) (Record, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	c.syncMu.Lock()
 	failed := c.syncErr
 	c.syncMu.Unlock()
 	if failed != nil {
-		c.mu.Unlock()
 		return rec, fmt.Errorf("compliance: chain %s is closed to writes after an earlier fsync failure (restart to re-verify it): %w", c.path, failed)
 	}
 
-	// seq and lastHash only move after a successful write, so a failed
-	// write leaves no gap.
 	rec.Sequence = c.seq + 1
 	if rec.Timestamp.IsZero() {
 		rec.Timestamp = time.Now().UTC()
@@ -140,35 +160,17 @@ func (c *Chain) Append(rec Record) (Record, error) {
 
 	line, err := json.Marshal(rec)
 	if err != nil {
-		c.mu.Unlock()
 		return rec, fmt.Errorf("compliance: cannot serialize record: %w", err)
 	}
-	line = append(line, '\n')
-
 	offset, _ := c.file.Seek(0, io.SeekEnd)
-	if _, err := c.file.Write(line); err != nil {
+	if _, err := c.file.Write(append(line, '\n')); err != nil {
 		// A partial line would corrupt the chain; cut it off again.
 		_ = c.file.Truncate(offset)
-		c.mu.Unlock()
 		return rec, fmt.Errorf("compliance: cannot write to chain %s: %w", c.path, err)
 	}
 	c.seq = rec.Sequence
 	c.lastHash = rec.Hash
 	c.written.Store(rec.Sequence)
-	c.mu.Unlock()
-
-	if err := c.waitDurable(rec.Sequence); err != nil {
-		return rec, err
-	}
-
-	c.mu.Lock()
-	due := c.anchor != nil && c.anchor.every > 0 && rec.Sequence%c.anchor.every == 0
-	c.mu.Unlock()
-	if due {
-		if err := c.Anchor(); err != nil {
-			slog.Error("nexus.compliance.anchor_failed", "event", "anchor_failed", "error", err.Error())
-		}
-	}
 	return rec, nil
 }
 
@@ -224,46 +226,53 @@ func VerifyChain(path string) (validRecords int64, err error) {
 }
 
 func scanChain(path string) (lastSeq int64, lastHash string, err error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, genesisHash, nil
+	lastHash = genesisHash
+	err = readJSONL(path, func(seq int64, rec Record) error {
+		lastSeq = seq
+		switch {
+		case rec.Sequence != seq:
+			return fmt.Errorf("unexpected sequence at line %d (rec.seq=%d): records deleted or reordered", seq, rec.Sequence)
+		case rec.PrevHash != lastHash:
+			return fmt.Errorf("invalid prev_hash at sequence %d", seq)
+		case computeHash(rec) != rec.Hash:
+			return fmt.Errorf("invalid hash at sequence %d: record was modified", seq)
 		}
-		return 0, "", fmt.Errorf("cannot read chain: %w", err)
+		lastHash = rec.Hash
+		return nil
+	})
+	if err != nil {
+		return lastSeq, "", err
+	}
+	return lastSeq, lastHash, nil
+}
+
+// readJSONL decodes each non-empty line of path into a T and passes it to
+// fn with its 1-based number. A missing file has no lines.
+func readJSONL[T any](path string, fn func(n int64, v T) error) error {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	defer f.Close()
 
-	expectedPrev := genesisHash
-	var seq int64
-
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 16<<20)
+	var n int64
+	for sc.Scan() {
+		if len(sc.Bytes()) == 0 {
 			continue
 		}
-		var rec Record
-		if err := json.Unmarshal(line, &rec); err != nil {
-			return seq, "", fmt.Errorf("unreadable record at line %d: %w", seq+1, err)
+		n++
+		var v T
+		if err := json.Unmarshal(sc.Bytes(), &v); err != nil {
+			return fmt.Errorf("unreadable line %d: %w", n, err)
 		}
-
-		seq++
-		if rec.Sequence != seq {
-			return seq, "", fmt.Errorf("unexpected sequence at line %d (rec.seq=%d): records deleted or reordered", seq, rec.Sequence)
+		if err := fn(n, v); err != nil {
+			return err
 		}
-		if rec.PrevHash != expectedPrev {
-			return seq, "", fmt.Errorf("invalid prev_hash at sequence %d", seq)
-		}
-		want := computeHash(rec)
-		if want != rec.Hash {
-			return seq, "", fmt.Errorf("invalid hash at sequence %d: record was modified", seq)
-		}
-		expectedPrev = rec.Hash
 	}
-	if err := scanner.Err(); err != nil {
-		return seq, "", fmt.Errorf("error reading chain: %w", err)
-	}
-
-	return seq, expectedPrev, nil
+	return sc.Err()
 }

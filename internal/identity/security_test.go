@@ -146,7 +146,7 @@ func TestFailureLimiter_BlocksAfterMaxAndRecovers(t *testing.T) {
 func TestTokenHandler_BruteForceIsRateLimitedEvenWithCorrectSecretLater(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandlerWithLimits(reg, iss, nil, TokenLimits{
+	handler := TokenHandler(reg, iss, nil, TokenLimits{
 		PerIP:    NewFailureLimiter(100, time.Minute),
 		PerAgent: NewFailureLimiter(3, time.Minute),
 	})
@@ -167,7 +167,7 @@ func TestTokenHandler_BruteForceIsRateLimitedEvenWithCorrectSecretLater(t *testi
 func TestTokenHandler_PerIPLimitCoversAgentEnumeration(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandlerWithLimits(reg, iss, nil, TokenLimits{
+	handler := TokenHandler(reg, iss, nil, TokenLimits{
 		PerIP:    NewFailureLimiter(5, time.Minute),
 		PerAgent: NewFailureLimiter(5, time.Minute),
 	})
@@ -183,7 +183,7 @@ func TestTokenHandler_PerIPLimitCoversAgentEnumeration(t *testing.T) {
 func TestTokenHandler_SuccessResetsAgentCounter(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandlerWithLimits(reg, iss, nil, TokenLimits{
+	handler := TokenHandler(reg, iss, nil, TokenLimits{
 		PerIP:    NewFailureLimiter(100, time.Minute),
 		PerAgent: NewFailureLimiter(3, time.Minute),
 	})

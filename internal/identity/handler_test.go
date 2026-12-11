@@ -47,7 +47,7 @@ func doTokenRequest(t *testing.T, handler http.HandlerFunc, body any) *httptest.
 func TestTokenHandler_IssuesTokenForValidCredentials(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandler(reg, iss, nil)
+	handler := TokenHandler(reg, iss, nil, NewTokenLimits(0, 0, 0))
 
 	rec := doTokenRequest(t, handler, map[string]any{
 		"agent_id": "agent-1",
@@ -75,7 +75,7 @@ func TestTokenHandler_IssuesTokenForValidCredentials(t *testing.T) {
 func TestTokenHandler_RejectsWrongSecret(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandler(reg, iss, nil)
+	handler := TokenHandler(reg, iss, nil, NewTokenLimits(0, 0, 0))
 
 	rec := doTokenRequest(t, handler, map[string]any{
 		"agent_id": "agent-1",
@@ -91,7 +91,7 @@ func TestTokenHandler_RejectsWrongSecret(t *testing.T) {
 func TestTokenHandler_RejectsScopeEscalation(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandler(reg, iss, nil)
+	handler := TokenHandler(reg, iss, nil, NewTokenLimits(0, 0, 0))
 
 	rec := doTokenRequest(t, handler, map[string]any{
 		"agent_id": "agent-1",
@@ -108,7 +108,7 @@ func TestTokenHandler_RejectsScopeEscalation(t *testing.T) {
 func TestTokenHandler_RejectsMissingFields(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandler(reg, iss, nil)
+	handler := TokenHandler(reg, iss, nil, NewTokenLimits(0, 0, 0))
 
 	rec := doTokenRequest(t, handler, map[string]any{"agent_id": "agent-1"})
 
@@ -120,7 +120,7 @@ func TestTokenHandler_RejectsMissingFields(t *testing.T) {
 func TestTokenHandler_RejectsNonPOST(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
-	handler := TokenHandler(reg, iss, nil)
+	handler := TokenHandler(reg, iss, nil, NewTokenLimits(0, 0, 0))
 
 	req := httptest.NewRequest(http.MethodGet, "/nexus/identity/token", nil)
 	rec := httptest.NewRecorder()
@@ -135,7 +135,7 @@ func TestTokenHandler_RejectsSuspendedAgent(t *testing.T) {
 	reg := newTestRegistry(t)
 	iss := newTestIssuer(t, "nexus.trust")
 	suspension := fakeSuspensionChecker{suspendedAgents: map[string]string{"agent-1": "abnormal behavior"}}
-	handler := TokenHandler(reg, iss, suspension)
+	handler := TokenHandler(reg, iss, suspension, NewTokenLimits(0, 0, 0))
 
 	rec := doTokenRequest(t, handler, map[string]any{
 		"agent_id": "agent-1",

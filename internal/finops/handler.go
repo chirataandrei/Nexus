@@ -5,6 +5,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 )
 
 const maxPolicyRequestBytes = 1 << 16
@@ -28,36 +30,29 @@ func UsageHandler(ledger *Ledger, policies *PolicyRegistry) http.HandlerFunc {
 			return
 		}
 
-		snapshots := ledger.Snapshot()
-		byAgent := make(map[string]AgentUsageSnapshot, len(snapshots))
-		for _, s := range snapshots {
-			byAgent[s.AgentID] = s
-		}
-
-		_, agentPolicies := policies.All()
-
-		seen := make(map[string]bool, len(agentPolicies)+len(snapshots))
-		entries := make([]UsageEntry, 0, len(agentPolicies)+len(snapshots))
-		addEntry := func(agentID string) {
-			if seen[agentID] {
-				return
+		byAgent := map[string]*UsageEntry{}
+		entry := func(agentID string) *UsageEntry {
+			if e, ok := byAgent[agentID]; ok {
+				return e
 			}
-			seen[agentID] = true
 			p := policies.For(agentID)
-			e := UsageEntry{AgentID: agentID, DailyBudgetUSD: p.DailyBudgetUSD, MaxTokensPerTask: p.MaxTokensPerTask}
-			if s, ok := byAgent[agentID]; ok {
-				e.SpentUSDToday = s.SpentUSD
-				e.Date = s.Date
-				e.TaskTokens = s.TaskTokens
-			}
-			entries = append(entries, e)
+			e := &UsageEntry{AgentID: agentID, DailyBudgetUSD: p.DailyBudgetUSD, MaxTokensPerTask: p.MaxTokensPerTask}
+			byAgent[agentID] = e
+			return e
 		}
-		for _, p := range agentPolicies {
-			addEntry(p.AgentID)
+		for _, p := range policies.Agents() {
+			entry(p.AgentID)
 		}
-		for _, s := range snapshots {
-			addEntry(s.AgentID)
+		for _, s := range ledger.Snapshot() {
+			e := entry(s.AgentID)
+			e.SpentUSDToday, e.Date, e.TaskTokens = s.SpentUSD, s.Date, s.TaskTokens
 		}
+
+		entries := make([]UsageEntry, 0, len(byAgent))
+		for _, e := range byAgent {
+			entries = append(entries, *e)
+		}
+		slices.SortFunc(entries, func(a, b UsageEntry) int { return strings.Compare(a.AgentID, b.AgentID) })
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(entries)
@@ -74,9 +69,8 @@ func PoliciesHandler(policies *PolicyRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			defaults, agents := policies.All()
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(policiesResponse{Default: defaults, Agents: agents})
+			_ = json.NewEncoder(w).Encode(policiesResponse{Default: policies.Defaults(), Agents: policies.Agents()})
 
 		case http.MethodPost:
 			var p AgentPolicy

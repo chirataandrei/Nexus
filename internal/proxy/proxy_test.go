@@ -343,10 +343,9 @@ type strictSink struct {
 	recorded atomic.Int32
 }
 
-func (s *strictSink) RecordRequest(*parser.RequestMeta, string)              {}
 func (s *strictSink) RecordResponse(*parser.RequestMeta, string, int, int64) {}
 func (s *strictSink) RecordRejection(*parser.RequestMeta, string)            {}
-func (s *strictSink) RecordRequestStrict(*parser.RequestMeta, string) error {
+func (s *strictSink) RecordRequest(*parser.RequestMeta, string) error {
 	s.recorded.Add(1)
 	return s.err
 }

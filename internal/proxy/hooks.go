@@ -12,14 +12,10 @@ type Validator interface {
 	Validate(ctx context.Context, meta *parser.RequestMeta, r *http.Request) error
 }
 
-// BudgetEnforcer runs before the request is forwarded (finops.Enforcer).
+// BudgetEnforcer (finops.Enforcer) may reserve budget in Authorize;
+// Release runs once the request is done, whatever the outcome.
 type BudgetEnforcer interface {
 	Authorize(ctx context.Context, meta *parser.RequestMeta) error
-}
-
-// BudgetReleaser is implemented by enforcers that reserve budget in
-// Authorize. Release runs once the request is done, whatever the outcome.
-type BudgetReleaser interface {
 	Release(meta *parser.RequestMeta)
 }
 
@@ -36,6 +32,7 @@ func (NoopValidator) Validate(context.Context, *parser.RequestMeta, *http.Reques
 type NoopBudgetEnforcer struct{}
 
 func (NoopBudgetEnforcer) Authorize(context.Context, *parser.RequestMeta) error { return nil }
+func (NoopBudgetEnforcer) Release(*parser.RequestMeta)                          {}
 
 type NoopSpendRecorder struct{}
 

@@ -33,13 +33,6 @@ type TokenResponse struct {
 
 const maxTokenRequestBytes = 1 << 16
 
-// Failed attempts allowed per window, per client IP and per agent+IP.
-const (
-	DefaultMaxFailuresPerIP    = 20
-	DefaultMaxFailuresPerAgent = 5
-	DefaultFailureWindow       = time.Minute
-)
-
 // TokenLimits keys failures by client IP (RemoteAddr; X-Forwarded-For is
 // not trusted) and by agent+IP, so nobody can lock an agent out from
 // another address.
@@ -48,10 +41,21 @@ type TokenLimits struct {
 	PerAgent *FailureLimiter
 }
 
-func DefaultTokenLimits() TokenLimits {
+// NewTokenLimits allows perIP failures per client IP and perAgent per
+// agent+IP within window. Zero values mean 20, 5 and one minute.
+func NewTokenLimits(perIP, perAgent int, window time.Duration) TokenLimits {
+	if perIP <= 0 {
+		perIP = 20
+	}
+	if perAgent <= 0 {
+		perAgent = 5
+	}
+	if window <= 0 {
+		window = time.Minute
+	}
 	return TokenLimits{
-		PerIP:    NewFailureLimiter(DefaultMaxFailuresPerIP, DefaultFailureWindow),
-		PerAgent: NewFailureLimiter(DefaultMaxFailuresPerAgent, DefaultFailureWindow),
+		PerIP:    NewFailureLimiter(perIP, window),
+		PerAgent: NewFailureLimiter(perAgent, window),
 	}
 }
 
@@ -63,12 +67,8 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// TokenHandler uses the default limits. suspension may be nil.
-func TokenHandler(registry *Registry, issuer *Issuer, suspension SuspensionChecker) http.HandlerFunc {
-	return TokenHandlerWithLimits(registry, issuer, suspension, DefaultTokenLimits())
-}
-
-func TokenHandlerWithLimits(registry *Registry, issuer *Issuer, suspension SuspensionChecker, limits TokenLimits) http.HandlerFunc {
+// TokenHandler serves POST /nexus/identity/token. suspension may be nil.
+func TokenHandler(registry *Registry, issuer *Issuer, suspension SuspensionChecker, limits TokenLimits) http.HandlerFunc {
 	if suspension == nil {
 		suspension = NoopSuspensionChecker{}
 	}

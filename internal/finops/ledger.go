@@ -93,6 +93,16 @@ func (l *Ledger) RecordSpend(agentID, taskID string, tokens int, costUSD float64
 	st.taskTokens[taskID] += tokens
 }
 
+// Spent returns what the agent has spent on the day of its last request.
+func (l *Ledger) Spent(agentID string) float64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if st, ok := l.agents[agentID]; ok {
+		return st.spentUSD
+	}
+	return 0
+}
+
 type AgentUsageSnapshot struct {
 	AgentID    string         `json:"agent_id"`
 	Date       string         `json:"date"`

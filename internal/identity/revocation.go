@@ -18,27 +18,26 @@ func NewRevocationList() *RevocationList {
 	return &RevocationList{revoked: make(map[string]time.Time), now: time.Now}
 }
 
-func (l *RevocationList) Revoke(jti string) {
+func (l *RevocationList) Revoke(jti string) { l.add(jti, l.now()) }
+
+// RestoreRevoked re-adds a revocation read back from the ledger.
+func (l *RevocationList) RestoreRevoked(jti string, revokedAt time.Time) { l.add(jti, revokedAt) }
+
+// add keeps jti until its token must have expired, and forgets entries
+// that are past that point.
+func (l *RevocationList) add(jti string, revokedAt time.Time) {
+	until := revokedAt.Add(MaxTokenTTLCeiling * time.Second)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	for k, until := range l.revoked {
-		if now.After(until) {
+	for k, u := range l.revoked {
+		if now.After(u) {
 			delete(l.revoked, k)
 		}
 	}
-	l.revoked[jti] = now.Add(time.Duration(MaxTokenTTLCeiling) * time.Second)
-}
-
-// RestoreRevoked skips revocations old enough that the token has expired.
-func (l *RevocationList) RestoreRevoked(jti string, revokedAt time.Time) {
-	until := revokedAt.Add(time.Duration(MaxTokenTTLCeiling) * time.Second)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.now().After(until) {
-		return
+	if !now.After(until) {
+		l.revoked[jti] = until
 	}
-	l.revoked[jti] = until
 }
 
 func (l *RevocationList) IsRevoked(jti string) bool {

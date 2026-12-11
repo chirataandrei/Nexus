@@ -22,11 +22,11 @@ func FuzzParse(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, body []byte) {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
-		meta, got, err := Parse(req)
+		meta, err := Parse(req)
 		if err != nil {
 			t.Fatalf("Parse error: %v", err)
 		}
-		if !bytes.Equal(got, body) {
+		if !bytes.Equal(meta.RequestBody, body) {
 			t.Fatal("Parse must return the body unchanged")
 		}
 		if meta.IsBatch && meta.MCPTool != "" {

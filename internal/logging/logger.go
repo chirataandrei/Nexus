@@ -9,15 +9,11 @@ import (
 )
 
 type AuditSink interface {
-	RecordRequest(meta *parser.RequestMeta, upstream string)
+	// RecordRequest runs before the request is forwarded. An error stops
+	// it from being forwarded (fail-closed auditing).
+	RecordRequest(meta *parser.RequestMeta, upstream string) error
 	RecordResponse(meta *parser.RequestMeta, upstream string, statusCode int, durationMS int64)
 	RecordRejection(meta *parser.RequestMeta, reason string)
-}
-
-// StrictRequestRecorder is implemented by sinks that can veto a request
-// when its record couldn't be stored. The proxy then answers 503.
-type StrictRequestRecorder interface {
-	RecordRequestStrict(meta *parser.RequestMeta, upstream string) error
 }
 
 // StdoutLogger logs through slog.Default, which main sets to JSON on
@@ -30,7 +26,7 @@ func NewStdoutLogger() *StdoutLogger {
 	return &StdoutLogger{logger: slog.Default()}
 }
 
-func (l *StdoutLogger) RecordRequest(meta *parser.RequestMeta, upstream string) {
+func (l *StdoutLogger) RecordRequest(meta *parser.RequestMeta, upstream string) error {
 	l.logger.Info("nexus.request",
 		"event", "request_received",
 		"upstream", upstream,
@@ -48,6 +44,7 @@ func (l *StdoutLogger) RecordRequest(meta *parser.RequestMeta, upstream string) 
 		"verified_task_id", meta.VerifiedTaskID,
 		"verified_scopes", meta.VerifiedScopes,
 	)
+	return nil
 }
 
 func (l *StdoutLogger) RecordResponse(meta *parser.RequestMeta, upstream string, statusCode int, durationMS int64) {
@@ -87,10 +84,16 @@ func Fanout(sinks ...AuditSink) AuditSink {
 	return &multiSink{sinks: nonNil}
 }
 
-func (m *multiSink) RecordRequest(meta *parser.RequestMeta, upstream string) {
+// RecordRequest calls every sink even after one fails, so the others
+// still see the attempt, and returns the first error.
+func (m *multiSink) RecordRequest(meta *parser.RequestMeta, upstream string) error {
+	var first error
 	for _, s := range m.sinks {
-		s.RecordRequest(meta, upstream)
+		if err := s.RecordRequest(meta, upstream); err != nil && first == nil {
+			first = err
+		}
 	}
+	return first
 }
 
 func (m *multiSink) RecordResponse(meta *parser.RequestMeta, upstream string, statusCode int, durationMS int64) {
@@ -103,20 +106,4 @@ func (m *multiSink) RecordRejection(meta *parser.RequestMeta, reason string) {
 	for _, s := range m.sinks {
 		s.RecordRejection(meta, reason)
 	}
-}
-
-// RecordRequestStrict still calls every sink after one vetoes, so the
-// other logs see the attempt.
-func (m *multiSink) RecordRequestStrict(meta *parser.RequestMeta, upstream string) error {
-	var first error
-	for _, s := range m.sinks {
-		if st, ok := s.(StrictRequestRecorder); ok {
-			if err := st.RecordRequestStrict(meta, upstream); err != nil && first == nil {
-				first = err
-			}
-			continue
-		}
-		s.RecordRequest(meta, upstream)
-	}
-	return first
 }

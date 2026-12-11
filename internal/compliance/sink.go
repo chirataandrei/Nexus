@@ -11,7 +11,7 @@ import (
 
 // CostLookup returns an agent's spend for today. It's a func so this
 // package doesn't depend on finops.
-type CostLookup func(agentID, taskID string) (spentUSDToday float64, ok bool)
+type CostLookup func(agentID string) (spentUSDToday float64)
 
 // Sink is a logging.AuditSink that writes to the chain.
 type Sink struct {
@@ -21,8 +21,8 @@ type Sink struct {
 	failClosed      bool
 }
 
-// SetFailClosed makes RecordRequestStrict return write errors, so the
-// proxy answers 503 instead of forwarding an unaudited request.
+// SetFailClosed makes RecordRequest return write errors, so the proxy
+// answers 503 instead of forwarding an unaudited request.
 func (s *Sink) SetFailClosed(v bool) { s.failClosed = v }
 
 // NewSink builds a Sink. costLookup may be nil.
@@ -33,12 +33,8 @@ func NewSink(chain *Chain, costLookup CostLookup, maxExcerptBytes int) *Sink {
 	return &Sink{chain: chain, costLookup: costLookup, maxExcerptBytes: maxExcerptBytes}
 }
 
-func (s *Sink) RecordRequest(meta *parser.RequestMeta, upstream string) {
-	_ = s.RecordRequestStrict(meta, upstream)
-}
-
-// RecordRequestStrict only returns an error when the sink is fail-closed.
-func (s *Sink) RecordRequestStrict(meta *parser.RequestMeta, upstream string) error {
+// RecordRequest only returns an error when the sink is fail-closed.
+func (s *Sink) RecordRequest(meta *parser.RequestMeta, upstream string) error {
 	rec := s.baseRecord("request_received", meta, upstream)
 	if err := s.append(rec); err != nil && s.failClosed {
 		return err
@@ -52,9 +48,7 @@ func (s *Sink) RecordResponse(meta *parser.RequestMeta, upstream string, statusC
 	rec.StatusCode = statusCode
 	rec.DurationMS = durationMS
 	if s.costLookup != nil {
-		if spent, ok := s.costLookup(meta.VerifiedAgentID, meta.VerifiedTaskID); ok {
-			rec.CumulativeSpendUSDToday = spent
-		}
+		rec.CumulativeSpendUSDToday = s.costLookup(meta.VerifiedAgentID)
 	}
 	_ = s.append(rec)
 }

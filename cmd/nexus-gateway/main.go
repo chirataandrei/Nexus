@@ -45,7 +45,6 @@ func main() {
 
 	// Anchors catch a rewrite of the whole file, which the hash chain alone
 	// can't.
-	var anchorKeys keystore.PublicKeySet
 	if cfg.ComplianceAnchorFile != "" {
 		anchorPriv, created, err := keystore.LoadOrCreate(cfg.ComplianceAnchorKeyFile)
 		if err != nil {
@@ -57,11 +56,6 @@ func main() {
 		retired, err := keystore.LoadPublicKeys(cfg.ComplianceAnchorRetiredKeysFile)
 		if err != nil {
 			log.Fatalf("nexus-gateway: %v", err)
-		}
-		anchorKeys = keystore.PublicKeySet{}
-		anchorKeys.Add(anchorPriv.Public().(ed25519.PublicKey))
-		for k, v := range retired {
-			anchorKeys[k] = v
 		}
 		if err := chain.EnableAnchoring(cfg.ComplianceAnchorFile, anchorPriv, retired, cfg.AnchorEvery()); err != nil {
 			log.Fatalf("nexus-gateway: %v", err)
@@ -113,7 +107,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("nexus-gateway: cannot load FinOps policies: %v", err)
 	}
-	if finopsPolicies.DefaultMaxCostPerRequestUSD() <= 0 {
+	if finopsPolicies.Defaults().MaxCostPerRequestUSD <= 0 {
 		log.Printf("nexus-gateway: default_max_cost_per_request_usd is not set; reserving min(budget, $%.2f) per request so bursts cannot overshoot budgets; set it to your real worst-case cost to allow more requests in flight", finops.FallbackMaxCostPerRequestUSD)
 	}
 	ledger := finops.NewLedger()
@@ -121,18 +115,7 @@ func main() {
 	spendRecorder := finops.NewRecorder(ledger)
 
 	// Response records in the ledger carry the agent's spend for today.
-	costLookup := func(agentID, taskID string) (float64, bool) {
-		if agentID == "" {
-			return 0, false
-		}
-		for _, s := range ledger.Snapshot() {
-			if s.AgentID == agentID {
-				return s.SpentUSD, true
-			}
-		}
-		return 0, false
-	}
-	complianceSink := compliance.NewSink(chain, costLookup, cfg.MaxPromptExcerptBytes)
+	complianceSink := compliance.NewSink(chain, ledger.Spent, cfg.MaxPromptExcerptBytes)
 	complianceSink.SetFailClosed(cfg.FailClosed())
 	if !cfg.FailClosed() {
 		log.Printf("nexus-gateway: WARNING compliance_fail_closed is false: requests are forwarded even if their audit record cannot be written")
@@ -145,14 +128,12 @@ func main() {
 		log.Fatalf("nexus-gateway: cannot build the gateway: %v", err)
 	}
 
-	tokenLimits := identity.TokenLimits{
-		PerIP:    identity.NewFailureLimiter(orDefault(cfg.TokenMaxFailuresPerIP, identity.DefaultMaxFailuresPerIP), cfg.TokenFailureWindow()),
-		PerAgent: identity.NewFailureLimiter(orDefault(cfg.TokenMaxFailuresPerAgent, identity.DefaultMaxFailuresPerAgent), cfg.TokenFailureWindow()),
-	}
+	tokenLimits := identity.NewTokenLimits(cfg.TokenMaxFailuresPerIP, cfg.TokenMaxFailuresPerAgent,
+		time.Duration(cfg.TokenFailureWindowSeconds)*time.Second)
 	adminOnly := func(h http.HandlerFunc) http.Handler { return admin.Require(cfg.AdminTokenSHA256, h) }
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/nexus/identity/token", identity.TokenHandlerWithLimits(agentsRegistry, issuer, suspensionRegistry, tokenLimits))
+	mux.HandleFunc("/nexus/identity/token", identity.TokenHandler(agentsRegistry, issuer, suspensionRegistry, tokenLimits))
 	if cfg.PublicUsageEndpoint {
 		log.Printf("nexus-gateway: WARNING public_usage_endpoint is true, /nexus/finops/usage needs no token")
 		mux.HandleFunc("/nexus/finops/usage", finops.UsageHandler(ledger, finopsPolicies))
@@ -165,7 +146,7 @@ func main() {
 	mux.Handle("/nexus/control/resume", adminOnly(compliance.ResumeHandler(suspensionRegistry, chain)))
 	mux.Handle("/nexus/control/revoke", adminOnly(compliance.RevokeHandler(revocations, chain)))
 	mux.Handle("/nexus/control/suspended", adminOnly(compliance.SuspendedListHandler(suspensionRegistry)))
-	mux.HandleFunc("/nexus/compliance/verify", compliance.VerifyHandler(cfg.ComplianceLedgerFile, cfg.ComplianceAnchorFile, anchorKeys))
+	mux.HandleFunc("/nexus/compliance/verify", compliance.VerifyHandler(chain))
 	mux.Handle("/", srv.Handler())
 
 	httpServer := &http.Server{
@@ -182,13 +163,6 @@ func main() {
 	}()
 
 	waitForShutdown(httpServer, cfg.ShutdownTimeout())
-}
-
-func orDefault(v, def int) int {
-	if v <= 0 {
-		return def
-	}
-	return v
 }
 
 func waitForShutdown(srv *http.Server, timeout time.Duration) {

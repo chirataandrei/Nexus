@@ -81,11 +81,11 @@ func TestSink_TruncatesLargePrompts(t *testing.T) {
 
 func TestSink_RecordResponse_AttachesDecisionAndCost(t *testing.T) {
 	chain := newTestChain(t)
-	costLookup := func(agentID, taskID string) (float64, bool) {
+	costLookup := func(agentID string) float64 {
 		if agentID == "agent-1" {
-			return 1.23, true
+			return 1.23
 		}
-		return 0, false
+		return 0
 	}
 	sink := NewSink(chain, costLookup, 4096)
 

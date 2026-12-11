@@ -83,14 +83,14 @@ var sensitiveHeaders = []string{
 	"Cookie",
 }
 
-// Parse reads the whole body, puts it back on r.Body so it can still be
-// forwarded, and returns the extracted metadata along with the body.
-func Parse(r *http.Request) (*RequestMeta, []byte, error) {
+// Parse reads the whole body into meta.RequestBody and puts it back on
+// r.Body so it can still be forwarded.
+func Parse(r *http.Request) (*RequestMeta, error) {
 	var body []byte
 	if r.Body != nil {
 		var err error
 		if body, err = io.ReadAll(r.Body); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -131,7 +131,7 @@ func Parse(r *http.Request) (*RequestMeta, []byte, error) {
 		meta.IsBatch = true
 	}
 
-	return meta, body, nil
+	return meta, nil
 }
 
 func tryParseJSONRPC(body []byte) (jsonRPCEnvelope, bool) {

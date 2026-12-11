@@ -6,7 +6,6 @@ package compliance
 // stdout). Records after the last anchor are only covered by the chain.
 
 import (
-	"bufio"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -43,6 +42,7 @@ func (a Anchor) digest() string {
 
 type anchorer struct {
 	path       string
+	keys       keystore.PublicKeySet // current + retired
 	priv       ed25519.PrivateKey
 	kid        string
 	every      int64
@@ -66,6 +66,7 @@ func (c *Chain) EnableAnchoring(anchorPath string, priv ed25519.PrivateKey, reti
 	}
 	a := &anchorer{
 		path:       anchorPath,
+		keys:       keys,
 		priv:       priv,
 		kid:        keystore.KeyID(priv.Public().(ed25519.PublicKey)),
 		every:      int64(every),
@@ -79,6 +80,20 @@ func (c *Chain) EnableAnchoring(anchorPath string, priv ed25519.PrivateKey, reti
 	c.anchor = a
 	c.mu.Unlock()
 	return nil
+}
+
+// Verify re-checks the whole ledger file and, if anchoring is on, the
+// signed anchors. It returns how many records and anchors checked out.
+func (c *Chain) Verify() (records int64, anchors int, err error) {
+	records, err = VerifyChain(c.path)
+	c.mu.Lock()
+	a := c.anchor
+	c.mu.Unlock()
+	if err != nil || a == nil {
+		return records, 0, err
+	}
+	verified, err := VerifyAnchors(c.path, a.path, a.keys)
+	return records, len(verified), err
 }
 
 // Anchor signs the current head if anything was appended since the last
@@ -125,28 +140,12 @@ func (c *Chain) anchorLocked() error {
 
 // ReadAnchors returns no anchors and no error for a missing file.
 func ReadAnchors(path string) ([]Anchor, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
 	var out []Anchor
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for sc.Scan() {
-		if len(sc.Bytes()) == 0 {
-			continue
-		}
-		var a Anchor
-		if err := json.Unmarshal(sc.Bytes(), &a); err != nil {
-			return nil, fmt.Errorf("unreadable anchor at line %d: %w", len(out)+1, err)
-		}
+	err := readJSONL(path, func(_ int64, a Anchor) error {
 		out = append(out, a)
-	}
-	return out, sc.Err()
+		return nil
+	})
+	return out, err
 }
 
 // VerifyAnchors checks each anchor's signature and link to the previous
@@ -182,33 +181,18 @@ func VerifyAnchors(ledgerPath, anchorPath string, keys keystore.PublicKeySet) ([
 		want[a.Seq] = a.Hash
 	}
 
-	f, err := os.Open(ledgerPath)
-	if err != nil {
-		return nil, fmt.Errorf("anchors exist up to seq %d but the ledger cannot be read: %w", lastSeq, err)
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	var seq int64
-	for sc.Scan() {
-		if len(sc.Bytes()) == 0 {
-			continue
+	err = readJSONL(ledgerPath, func(n int64, rec struct {
+		Hash string `json:"hash"`
+	}) error {
+		seq = n
+		if h, ok := want[n]; ok && h != rec.Hash {
+			return fmt.Errorf("ledger record %d does not match its signed anchor", n)
 		}
-		var rec struct {
-			Hash string `json:"hash"`
-		}
-		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
-			return nil, fmt.Errorf("unreadable ledger record at line %d: %w", seq+1, err)
-		}
-		seq++
-		if h, ok := want[seq]; ok {
-			if h != rec.Hash {
-				return nil, fmt.Errorf("ledger record %d does not match its signed anchor", seq)
-			}
-			delete(want, seq)
-		}
-	}
-	if err := sc.Err(); err != nil {
+		delete(want, n)
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	if len(want) > 0 {

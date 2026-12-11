@@ -98,10 +98,6 @@ func (c Config) MaxTokenTTL() time.Duration {
 	return seconds(c.MaxTokenTTLSeconds, c.DefaultTokenTTL())
 }
 
-func (c Config) TokenFailureWindow() time.Duration {
-	return seconds(c.TokenFailureWindowSeconds, time.Minute)
-}
-
 func (c Config) AnchorEvery() int {
 	if c.ComplianceAnchorEveryRecords <= 0 {
 		return 100
