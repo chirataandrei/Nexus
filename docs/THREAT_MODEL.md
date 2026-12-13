@@ -13,7 +13,7 @@ cover. Each mitigation names the code and the test that exercises it.
 | Admin token | Suspend/resume agents, revoke tokens, change budgets. |
 | Budget (money) | Runaway or abusive spend through the gateway. |
 | Compliance ledger + anchors | The audit trail regulators and incident responders rely on. |
-| Upstream credentials | Held by the gateway's environment/upstreams, never given to agents. |
+| Upstream API keys (`api_key_env`) | Held only in the gateway's environment and added to forwarded requests, never given to agents. |
 
 ## Trust boundaries and assumptions
 
@@ -30,6 +30,10 @@ cover. Each mitigation names the code and the test that exercises it.
 - **Stop it now:** `POST /nexus/control/revoke {jti}` (kills that token), `POST /nexus/control/suspend` (kills the agent, including new tokens). The `jti` appears on every ledger record, so the stolen token's activity can be found and revoked. Tests: `TestRevokedTokenIsRejectedImmediately`, `TestValidatorPopulatesJTI`.
 - **Not mitigated:** reuse inside the TTL when nobody notices; revocations and suspensions are rebuilt from the ledger at startup (`compliance.RestoreState`), so a restart does not undo them. Test: `TestSuspendHandler_PersistsAcrossRestart`. If the ledger write for a suspend/revoke fails, the API answers 500 ("active in memory, not persisted") rather than claiming success.
 
+### Upstream API keys
+- Read from the environment at startup; a missing one stops the gateway. `Authorization`, `X-Api-Key` and `Cookie` from the agent are removed before forwarding, so a token can't be replayed by the upstream. Tests: `TestUpstreamCredentials`, `TestNewServer_FailsWithoutUpstreamKey`.
+- **Residual:** an agent with the upstream's scope can call any endpoint the key allows, so use a restricted key. Agents must not run where they can read the gateway's environment.
+
 ### Brute force / enumeration on `POST /nexus/identity/token`
 - Failures are limited per client IP and per agent+IP, `429` + `Retry-After`, checked before any hashing. Unknown agents count, so scanning agent IDs is throttled. Keying on agent+IP (not agent alone) means an attacker can't lock a legitimate agent out from another address. Tests: `TestTokenHandler_BruteForceIsRateLimited…`, `…PerIPLimitCoversAgentEnumeration`, `…SuccessResetsAgentCounter`.
 - Secrets: salted PBKDF2-HMAC-SHA256, 600k iterations; constant-time compare; an unknown agent burns the same PBKDF2 work as a wrong secret (no timing/enumeration oracle). Iteration count in stored hashes is capped so an edited hash can't be a CPU bomb. Fuzzed: `FuzzVerifySecret`.
@@ -38,6 +42,7 @@ cover. Each mitigation names the code and the test that exercises it.
 
 ### Privilege escalation
 - A token request may only ask for a subset of the agent's `allowed_scopes`; per-tool scopes (`tool_scopes`) are enforced per MCP call. **JSON-RPC batches are rejected (`400`)** because the scope is decided from one parsed message, so a batch would otherwise run `delete_email` under the upstream's broader scope. Tests: `TestServer_RejectsJSONRPCBatch`, `FuzzParse` (a batch never carries a tool name).
+- On upstreams with `tool_scopes`, a body the upstream might read differently than the gateway (duplicate or miscased fields, trailing data, not a JSON object) is rejected (`400`), so `{"name":"delete_email","Name":"read_email"}` can't pass as `read_email`. Test: `TestToolScopes_AmbiguousBodiesAreRefused`.
 - **Residual:** only the `tools/call` name is inspected; arguments are not.
 
 ### Key compromise, restart and rotation
@@ -65,7 +70,7 @@ cover. Each mitigation names the code and the test that exercises it.
 
 ### Budget abuse and denial of wallet
 - Daily USD budget and per-task token cap, enforced before the upstream call. With `max_cost_per_request_usd` the worst-case cost of in-flight requests is reserved atomically, so a burst can't overshoot: 500 concurrent requests → exactly `budget / cost` pass. Test: `TestBudget_ConcurrentRequestsStopExactlyAtLimit` (also run under `-race`). If it isn't set, a budgeted agent falls back to reserving `min(daily budget, $1.00)` per request, so the guarantee is on by default (conservative: it limits requests in flight, so set a realistic value).
-- **Residual:** in-memory ledger, single instance; cost is derived from the upstream's reported `usage`.
+- **Residual:** in-memory ledger, single instance; cost is derived from the upstream's reported `usage`. A stream that reports none costs nothing here: OpenAI's Chat Completions only does so with `stream_options.include_usage`, which the agent controls.
 
 ### Malformed input
 - Parser, token verifier and stored-hash decoder are fuzzed (`go test -fuzz`); the body is forwarded byte-for-byte; request bodies are size-limited (`max_body_bytes`).

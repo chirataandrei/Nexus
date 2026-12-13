@@ -74,10 +74,16 @@ func NewServer(cfg *config.Config, validator Validator, budget BudgetEnforcer, s
 		if err != nil {
 			return nil, fmt.Errorf("proxy: invalid target_url for upstream %q: %w", u.Name, err)
 		}
-		rp := httputil.NewSingleHostReverseProxy(target)
-		rp.Transport = upstreamTransport
-		rp.ErrorHandler = upstreamErrorHandler(u.Name)
-		rp.ModifyResponse = makeSpendCapture(u.Name, u.PricePerThousandTokensUSD, spend)
+		keyHeader, keyValue, err := u.Credential()
+		if err != nil {
+			return nil, err
+		}
+		rp := &httputil.ReverseProxy{
+			Rewrite:        rewriteRequest(target, keyHeader, keyValue),
+			Transport:      upstreamTransport,
+			ErrorHandler:   upstreamErrorHandler(u.Name),
+			ModifyResponse: makeSpendCapture(u.Name, u.PricePerThousandTokensUSD, spend),
+		}
 
 		routes = append(routes, route{
 			prefix:        normalizePrefix(u.PathPrefix),
@@ -131,6 +137,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		meta.RequiredScope = scope
 	}
 
+	// With per-tool scopes the gateway must be sure which tool is called.
+	if len(rt.toolScopes) > 0 && meta.ToolCheckProblem != "" {
+		s.audit.RecordRejection(meta, "ambiguous_tool_call: "+meta.ToolCheckProblem)
+		http.Error(w, "this upstream only accepts a single, unambiguous JSON object: "+meta.ToolCheckProblem, http.StatusBadRequest)
+		return
+	}
+
 	ctx := r.Context()
 	if err := s.validator.Validate(ctx, meta, r); err != nil {
 		s.audit.RecordRejection(meta, "identity_validation_failed: "+err.Error())
@@ -166,6 +179,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rt.proxy.ServeHTTP(rec, req)
 
 	s.audit.RecordResponse(meta, rt.name, rec.status, time.Since(start).Milliseconds())
+}
+
+// Credentials sent by the agent stop at the gateway: the Nexus token would
+// be reusable by whoever runs the upstream.
+var agentCredentialHeaders = []string{"Authorization", "X-Api-Key", "Cookie"}
+
+// rewriteRequest points the request at target and swaps the agent's
+// credentials for the upstream's own (none if keyHeader is empty).
+func rewriteRequest(target *url.URL, keyHeader, keyValue string) func(*httputil.ProxyRequest) {
+	return func(pr *httputil.ProxyRequest) {
+		pr.SetURL(target) // also makes Host the upstream's
+		// Keep what a TLS proxy in front of the gateway reported.
+		pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
+		pr.SetXForwarded()
+		for _, h := range []string{"X-Forwarded-Host", "X-Forwarded-Proto"} {
+			if v := pr.In.Header.Get(h); v != "" {
+				pr.Out.Header.Set(h, v)
+			}
+		}
+		for _, h := range agentCredentialHeaders {
+			pr.Out.Header.Del(h)
+		}
+		if keyHeader != "" {
+			pr.Out.Header.Set(keyHeader, keyValue)
+		}
+		// Without this header the transport negotiates gzip and unpacks it
+		// itself. With the agent's own, the body would stay compressed and
+		// its usage couldn't be read.
+		pr.Out.Header.Del("Accept-Encoding")
+	}
 }
 
 type metaKey struct{}
@@ -221,12 +264,12 @@ func makeSpendCapture(upstreamName string, pricePerKTokens float64, spend SpendR
 		}
 
 		// Don't buffer SSE streams (MCP Streamable HTTP, LLM streaming):
-		// pass them through and meter the tail when they end.
+		// pass them through and meter the usage when they end.
 		if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 			resp.Body = &spendTeeBody{
 				ReadCloser: resp.Body,
-				done: func(tail []byte) {
-					if payload, ok := lastSSEUsagePayload(tail); ok {
+				done: func(usage *sseUsage) {
+					if payload, ok := usage.payload(); ok {
 						spend.RecordSpend(resp.Request.Context(), meta, upstreamName, pricePerKTokens, payload)
 					}
 				},
@@ -246,27 +289,18 @@ func makeSpendCapture(upstreamName string, pricePerKTokens float64, spend SpendR
 	}
 }
 
-// sseTailBytes of the end of a stream are kept to find the usage report,
-// which providers send in the last data event.
-const sseTailBytes = 64 * 1024
-
-// spendTeeBody passes a stream through, keeps its tail, and calls done
-// once when the stream ends or the client goes away.
+// spendTeeBody passes a stream through, collects the usage it reports, and
+// calls done once when the stream ends or the client goes away.
 type spendTeeBody struct {
 	io.ReadCloser
-	tail []byte
-	once sync.Once
-	done func(tail []byte)
+	usage sseUsage
+	once  sync.Once
+	done  func(*sseUsage)
 }
 
 func (b *spendTeeBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if n > 0 {
-		b.tail = append(b.tail, p[:n]...)
-		if len(b.tail) > 2*sseTailBytes {
-			b.tail = append([]byte(nil), b.tail[len(b.tail)-sseTailBytes:]...)
-		}
-	}
+	b.usage.write(p[:n])
 	if err != nil {
 		b.finish()
 	}
@@ -278,20 +312,4 @@ func (b *spendTeeBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-func (b *spendTeeBody) finish() { b.once.Do(func() { b.done(b.tail) }) }
-
-// lastSSEUsagePayload returns the last "data:" JSON that mentions usage.
-func lastSSEUsagePayload(tail []byte) ([]byte, bool) {
-	lines := bytes.Split(tail, []byte("\n"))
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := bytes.TrimSpace(lines[i])
-		if !bytes.HasPrefix(line, []byte("data:")) {
-			continue
-		}
-		payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-		if len(payload) > 0 && payload[0] == '{' && bytes.Contains(payload, []byte("usage")) {
-			return payload, true
-		}
-	}
-	return nil, false
-}
+func (b *spendTeeBody) finish() { b.once.Do(func() { b.done(&b.usage) }) }

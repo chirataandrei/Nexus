@@ -98,3 +98,17 @@ func TestValidate_RejectsTTLAbove24h(t *testing.T) {
 		t.Error("TTL above 24h must be rejected")
 	}
 }
+
+func TestValidate_APIKeyHeaderNeedsEnv(t *testing.T) {
+	c := validBaseConfig()
+	c.Upstreams[0].APIKeyHeader = "x-api-key"
+	if c.Validate() == nil {
+		t.Error("api_key_header without api_key_env must be rejected")
+	}
+}
+
+func TestShippedConfigIsValid(t *testing.T) {
+	if _, err := Load("../../configs/config.json"); err != nil {
+		t.Error(err)
+	}
+}

@@ -108,3 +108,13 @@ func TestVerifyHandler_ReportsOKForFreshChain(t *testing.T) {
 		t.Errorf("ok = %v, want true", resp["ok"])
 	}
 }
+
+func TestResumeHandler_ReportsFailedLedgerWrite(t *testing.T) {
+	chain := newTestChain(t)
+	chain.file.Close()
+	rec := httptest.NewRecorder()
+	ResumeHandler(NewSuspensionRegistry(), chain)(rec, httptest.NewRequest(http.MethodPost, "/nexus/control/resume", strings.NewReader(`{"agent_id":"agent-1"}`)))
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"persisted":false`) {
+		t.Errorf("status = %d, body = %s; want 500 with persisted:false", rec.Code, rec.Body)
+	}
+}

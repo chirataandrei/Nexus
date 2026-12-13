@@ -35,16 +35,19 @@ func IsMCPMethod(method string) bool {
 	return knownMethods[method] || (strings.HasPrefix(method, "notifications/") && len(method) > len("notifications/"))
 }
 
-// ExtractToolName returns params.name of a tools/call message.
+// ExtractToolName returns params.name of a tools/call message. ok is false
+// if the name is missing or ambiguous (see ExactFields).
 func ExtractToolName(method string, params json.RawMessage) (string, bool) {
 	if method != MethodToolsCall || len(params) == 0 {
 		return "", false
 	}
-	var p struct {
-		Name string `json:"name"`
-	}
-	if err := json.Unmarshal(params, &p); err != nil || p.Name == "" {
+	fields, err := ExactFields(params, "name")
+	if err != nil {
 		return "", false
 	}
-	return p.Name, true
+	var name string
+	if json.Unmarshal(fields["name"], &name) != nil || name == "" {
+		return "", false
+	}
+	return name, true
 }

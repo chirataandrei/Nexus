@@ -100,7 +100,7 @@ func ResumeHandler(registry *SuspensionRegistry, chain *Chain) http.HandlerFunc 
 		}
 
 		wasSuspended := registry.Resume(req.AgentID)
-		appendControl(chain, Record{
+		ok := appendControl(chain, Record{
 			Event:           "agent_resumed",
 			VerifiedAgentID: req.AgentID,
 			Decision:        "resumed",
@@ -108,7 +108,12 @@ func ResumeHandler(registry *SuspensionRegistry, chain *Chain) http.HandlerFunc 
 		})
 		slog.Info("nexus.control.agent_resumed", "event", "agent_resumed", "agent_id", req.AgentID, "operator", req.Operator, "was_suspended", wasSuspended)
 
-		writeJSON(w, http.StatusOK, map[string]any{"agent_id": req.AgentID, "was_suspended": wasSuspended})
+		body := map[string]any{"agent_id": req.AgentID, "was_suspended": wasSuspended}
+		if !ok {
+			notPersisted(w, body)
+			return
+		}
+		writeJSON(w, http.StatusOK, body)
 	}
 }
 

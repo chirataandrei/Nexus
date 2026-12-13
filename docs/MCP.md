@@ -48,5 +48,6 @@ It caught one real bug: SSE responses were buffered until the upstream closed, w
 
 - Only the HTTP transports pass through, not stdio.
 - Only the tool name is inspected, not its arguments.
-- An SSE stream is metered from its last `data:` event that has `usage`. A stream without one isn't metered, though the per-request reservation still applies while it runs.
+- An SSE stream is metered from the `usage` fields of its `data:` events. A stream without one isn't metered, though the per-request reservation still applies while it runs.
+- An upstream with `tool_scopes` only accepts bodies that are a single JSON object with unambiguous `jsonrpc`, `method`, `id`, `params` and `params.name` fields; anything else gets `400`. Don't mix it with file uploads or other non-JSON endpoints.
 - JSON-RPC batches are rejected with `400`. Scopes are checked per call, so a batch could otherwise run tools under the upstream's broader scope.

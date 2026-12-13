@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -22,6 +23,30 @@ type Upstream struct {
 	// ToolScopes maps an MCP tool name to the scope it requires. For a
 	// tools/call on a listed tool it replaces RequiredScope.
 	ToolScopes map[string]string `json:"tool_scopes,omitempty"`
+	// APIKeyEnv names the environment variable with the upstream's real API
+	// key. The gateway adds the key to forwarded requests; agents never see
+	// it. Empty means the upstream gets no credentials.
+	APIKeyEnv string `json:"api_key_env,omitempty"`
+	// APIKeyHeader is the header the key goes in. The default,
+	// "Authorization", sends "Bearer <key>"; any other header gets the bare
+	// key (e.g. "x-api-key" for Anthropic).
+	APIKeyHeader string `json:"api_key_header,omitempty"`
+}
+
+// Credential returns the header and value that authenticate the gateway to
+// the upstream, or empty strings if it has no api_key_env.
+func (u Upstream) Credential() (header, value string, err error) {
+	if u.APIKeyEnv == "" {
+		return "", "", nil
+	}
+	key := strings.TrimSpace(os.Getenv(u.APIKeyEnv))
+	if key == "" {
+		return "", "", fmt.Errorf("config: upstream %q needs its API key in the environment variable %s, which is not set", u.Name, u.APIKeyEnv)
+	}
+	if u.APIKeyHeader == "" || strings.EqualFold(u.APIKeyHeader, "Authorization") {
+		return "Authorization", "Bearer " + key, nil
+	}
+	return u.APIKeyHeader, key, nil
 }
 
 type Config struct {
@@ -155,6 +180,9 @@ func (c Config) Validate() error {
 	for _, u := range c.Upstreams {
 		if u.Name == "" || u.PathPrefix == "" || u.TargetURL == "" {
 			return fmt.Errorf("config: upstream is missing name, path_prefix or target_url: %+v", u)
+		}
+		if u.APIKeyHeader != "" && u.APIKeyEnv == "" {
+			return fmt.Errorf("config: upstream %q sets api_key_header without api_key_env", u.Name)
 		}
 		if seen[u.PathPrefix] {
 			return fmt.Errorf("config: duplicate path_prefix: %s", u.PathPrefix)

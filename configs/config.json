@@ -22,7 +22,8 @@
     {
       "name": "openai",
       "path_prefix": "/v1/openai",
-      "target_url": "https://api.openai.com",
+      "target_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
       "strip_prefix": true,
       "required_scope": "llm:openai:invoke",
       "price_per_1k_tokens_usd": 0.01
@@ -31,6 +32,8 @@
       "name": "anthropic",
       "path_prefix": "/v1/anthropic",
       "target_url": "https://api.anthropic.com",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "api_key_header": "x-api-key",
       "strip_prefix": true,
       "required_scope": "llm:anthropic:invoke",
       "price_per_1k_tokens_usd": 0.015

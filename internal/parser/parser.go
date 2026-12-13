@@ -20,13 +20,6 @@ const (
 	ProtocolMCP     Protocol = "MCP" // JSON-RPC using MCP method names
 )
 
-type jsonRPCEnvelope struct {
-	JSONRPC string          `json:"jsonrpc"`
-	Method  string          `json:"method"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
 type RequestMeta struct {
 	Timestamp     time.Time         `json:"timestamp"`
 	Method        string            `json:"http_method"`
@@ -50,6 +43,12 @@ type RequestMeta struct {
 	// IsBatch marks a JSON-RPC batch. The proxy rejects these, because
 	// per-tool scopes are checked one call at a time.
 	IsBatch bool `json:"is_batch,omitempty"`
+
+	// ToolCheckProblem says why the body can't be trusted to name its tool
+	// (not a single JSON object, duplicate or miscased fields, ...). The
+	// server might read such a body differently than we do, so the proxy
+	// refuses it on upstreams with tool_scopes. Empty when there's no body.
+	ToolCheckProblem string `json:"-"`
 
 	// Set by the validator after the token checks out.
 	SPIFFEID        string   `json:"spiffe_id,omitempty"`
@@ -118,32 +117,48 @@ func Parse(r *http.Request) (*RequestMeta, error) {
 	}
 	meta.AgentID = r.Header.Get("X-Nexus-Agent-Id")
 
-	if env, ok := tryParseJSONRPC(body); ok {
-		meta.Protocol = ProtocolJSONRPC
-		meta.JSONRPCMethod = env.Method
-		meta.JSONRPCID = string(env.ID)
-		if mcp.IsMCPMethod(env.Method) {
-			meta.Protocol = ProtocolMCP
-			meta.MCPTool, _ = mcp.ExtractToolName(env.Method, env.Params)
-		}
-	} else if isJSONRPCBatch(body) {
+	if isJSONRPCBatch(body) {
 		meta.Protocol = ProtocolJSONRPC
 		meta.IsBatch = true
+	} else if len(body) > 0 {
+		parseJSONRPC(meta, body)
 	}
 
 	return meta, nil
 }
 
-func tryParseJSONRPC(body []byte) (jsonRPCEnvelope, bool) {
-	var env jsonRPCEnvelope
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return env, false
+// parseJSONRPC fills in the JSON-RPC and MCP fields of meta, and
+// ToolCheckProblem if the message could be read in more than one way.
+func parseJSONRPC(meta *RequestMeta, body []byte) {
+	fields, err := mcp.ExactFields(body, "jsonrpc", "method", "id", "params")
+	if err != nil {
+		meta.ToolCheckProblem = err.Error()
 	}
-	if err := json.Unmarshal(trimmed, &env); err != nil {
-		return env, false
+
+	var version, method string
+	_ = json.Unmarshal(fields["jsonrpc"], &version)
+	if raw, ok := fields["method"]; ok && json.Unmarshal(raw, &method) != nil {
+		meta.ToolCheckProblem = "method is not a string"
 	}
-	return env, env.JSONRPC != "" && env.Method != ""
+	// A server may not insist on the "jsonrpc" field, so a tools/call
+	// without it still counts.
+	if method == "" || (version == "" && method != mcp.MethodToolsCall) {
+		return
+	}
+
+	meta.Protocol = ProtocolJSONRPC
+	meta.JSONRPCMethod = method
+	meta.JSONRPCID = string(fields["id"])
+	if !mcp.IsMCPMethod(method) {
+		return
+	}
+	meta.Protocol = ProtocolMCP
+	if method == mcp.MethodToolsCall {
+		var ok bool
+		if meta.MCPTool, ok = mcp.ExtractToolName(method, fields["params"]); !ok {
+			meta.ToolCheckProblem = "tools/call without a clear tool name"
+		}
+	}
 }
 
 // isJSONRPCBatch reports whether body is an array with at least one

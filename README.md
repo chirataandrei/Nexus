@@ -25,6 +25,8 @@ make test-all  # gateway + SDK tests
 make run       # gateway on :8080 with configs/config.json
 ```
 
+`make run` needs the real API keys in the environment (`OPENAI_API_KEY` and `ANTHROPIC_API_KEY` with the default config) and won't start without them. Remove the upstreams you don't use.
+
 The demo starts the gateway with a fake upstream, shows an unauthenticated request being refused, gets a token, spends the $0.05 budget in five calls (the sixth gets `429`), suspends the agent, and verifies the ledger.
 
 ## Using it
@@ -73,9 +75,19 @@ resp, err := client.Do(req)
 
 The default config routes `/v1/openai`, `/v1/anthropic` and `/v1/internal` (see `configs/config.json`).
 
+### Upstream API keys
+
+Each upstream names the environment variable that holds its key:
+
+```json
+{ "name": "anthropic", "api_key_env": "ANTHROPIC_API_KEY", "api_key_header": "x-api-key", ... }
+```
+
+`api_key_header` defaults to `Authorization`, sent as `Bearer <key>`; any other header gets the bare key. The gateway removes `Authorization`, `X-Api-Key` and `Cookie` from every agent request before adding its own key, so the upstream never sees the agent's token. An upstream without `api_key_env` gets no credentials.
+
 ## How it works
 
-A request goes through: parse body, match route, check the token, reserve budget, write the audit record, forward, record spend, write the response record.
+A request goes through: parse body, match route, check the token, reserve budget, write the audit record, swap the token for the real API key, forward, record spend, write the response record.
 
 **Tokens** are Ed25519-signed JWTs with `sub = spiffe://<trust-domain>/agent/<id>/task/<task>`, a `kid`, a unique `jti`, and 5 minutes of life by default (24h at most). An agent can ask for fewer scopes than its `allowed_scopes`, never more. The signing key is a 0600 file; to rotate it, replace the file and put the old public key (`nexus-agentctl -show-pubkey old.json`) in `identity_retired_keys_file` until old tokens expire.
 
