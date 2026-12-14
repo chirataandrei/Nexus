@@ -20,14 +20,14 @@ Operators can suspend an agent or revoke a single token at any time.
 Requires Go 1.22+.
 
 ```bash
-make demo      # ~1 minute walkthrough against a fake model
+make demo      # a hijacked agent with and without Nexus, in the browser
 make test-all  # gateway + SDK tests
 make run       # gateway on :8080 with configs/config.json
 ```
 
 `make run` needs the real API keys in the environment (`OPENAI_API_KEY` and `ANTHROPIC_API_KEY` with the default config) and won't start without them. Remove the upstreams you don't use.
 
-The demo starts the gateway with a fake upstream, shows an unauthenticated request being refused, gets a token, spends the $0.05 budget in five calls (the sixth gets `429`), suspends the agent, and verifies the ledger.
+The demo runs the same scripted agent twice, side by side: once calling fake services directly with the company's key, once through a real gateway. A malicious email tells it to delete the mailbox, leak its credential and loop. A second page (`/steps`) goes through each mechanism and shows the raw requests.
 
 ## Using it
 
@@ -127,19 +127,31 @@ The proxy adds about 0.3 ms. With the ledger on, the disk sets the pace: macOS `
 ## Layout
 
 ```
-cmd/nexus-gateway        the server
+cmd/nexus-gateway        the server: startup, wiring, endpoint list
 cmd/nexus-agentctl       agent entries, admin tokens, public keys
 cmd/nexus-bench          benchmark (make bench)
-cmd/nexus-demo-upstream  fake model for scripts/demo.sh
+cmd/nexus-demo           interactive browser demo (make demo)
+
+internal/proxy           the request pipeline, routing, forwarding
 internal/parser, mcp     request metadata, MCP recognition
-internal/proxy           routing and the request pipeline
 internal/identity        tokens, agent registry, validator, rate limits
 internal/finops          budgets, spend, dashboard
-internal/compliance      ledger, anchors, kill switch
-internal/keystore, admin key files, admin token check
-integration/mcp          end-to-end test with the official MCP Go SDK (make test-mcp, Go 1.25+)
+internal/usage           token counts from provider responses
+internal/audit           where the proxy reports events; stdout log
+internal/compliance      the ledger: records, hash chain, signed anchors
+internal/control         kill switch: suspend, resume, revoke
+internal/config          configuration file
+internal/keystore        key files
+internal/admin           admin token check
+internal/httpjson        helpers for the /nexus/ endpoints
+
+tests/                   all tests, one directory per package
+tests/gateway, demo      the same, against the real programs
+tests/mcp-e2e            the official MCP Go SDK through the gateway (make test-mcp, Go 1.25+)
 sdk/                     Go client, separate module
 ```
+
+[docs/CODUL_EXPLICAT.md](docs/CODUL_EXPLICAT.md) explains every file (in Romanian).
 
 `go.work` ties the gateway and SDK modules together so `go test ./... ./sdk/...` works from the root. The SDK doesn't import anything from `internal/`.
 

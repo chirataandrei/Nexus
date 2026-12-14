@@ -28,7 +28,7 @@ cover. Each mitigation names the code and the test that exercises it.
 - Token = bearer credential; **no proof of possession**. A thief can use it from anywhere until it expires or is revoked.
 - **Bounded by:** TTL (5 min default, hard ceiling 24 h, per-agent override), single `task_id` and least-privilege `scopes` per token, unique `jti`.
 - **Stop it now:** `POST /nexus/control/revoke {jti}` (kills that token), `POST /nexus/control/suspend` (kills the agent, including new tokens). The `jti` appears on every ledger record, so the stolen token's activity can be found and revoked. Tests: `TestRevokedTokenIsRejectedImmediately`, `TestValidatorPopulatesJTI`.
-- **Not mitigated:** reuse inside the TTL when nobody notices; revocations and suspensions are rebuilt from the ledger at startup (`compliance.RestoreState`), so a restart does not undo them. Test: `TestSuspendHandler_PersistsAcrossRestart`. If the ledger write for a suspend/revoke fails, the API answers 500 ("active in memory, not persisted") rather than claiming success.
+- **Not mitigated:** reuse inside the TTL when nobody notices; revocations and suspensions are rebuilt from the ledger at startup (`control.RestoreState`), so a restart does not undo them. Test: `TestSuspendHandler_PersistsAcrossRestart`. If the ledger write for a suspend/revoke fails, the API answers 500 ("active in memory, not persisted") rather than claiming success.
 
 ### Upstream API keys
 - Read from the environment at startup; a missing one stops the gateway. `Authorization`, `X-Api-Key` and `Cookie` from the agent are removed before forwarding, so a token can't be replayed by the upstream. Tests: `TestUpstreamCredentials`, `TestNewServer_FailsWithoutUpstreamKey`.
@@ -70,7 +70,7 @@ cover. Each mitigation names the code and the test that exercises it.
 
 ### Budget abuse and denial of wallet
 - Daily USD budget and per-task token cap, enforced before the upstream call. With `max_cost_per_request_usd` the worst-case cost of in-flight requests is reserved atomically, so a burst can't overshoot: 500 concurrent requests → exactly `budget / cost` pass. Test: `TestBudget_ConcurrentRequestsStopExactlyAtLimit` (also run under `-race`). If it isn't set, a budgeted agent falls back to reserving `min(daily budget, $1.00)` per request, so the guarantee is on by default (conservative: it limits requests in flight, so set a realistic value).
-- **Residual:** in-memory ledger, single instance; cost is derived from the upstream's reported `usage`. A stream that reports none costs nothing here: OpenAI's Chat Completions only does so with `stream_options.include_usage`, which the agent controls.
+- **Residual:** spend is kept in memory, single instance; cost is derived from the upstream's reported `usage`. A stream that reports none costs nothing here: OpenAI's Chat Completions only does so with `stream_options.include_usage`, which the agent controls.
 
 ### Malformed input
 - Parser, token verifier and stored-hash decoder are fuzzed (`go test -fuzz`); the body is forwarded byte-for-byte; request bodies are size-limited (`max_body_bytes`).

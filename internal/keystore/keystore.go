@@ -26,16 +26,21 @@ type keyFile struct {
 	PrivateKey string `json:"private_key"` // std base64
 }
 
-// LoadOrCreate reads the key at path, or creates one (mode 0600) if the
-// file doesn't exist.
-func LoadOrCreate(path string) (priv ed25519.PrivateKey, created bool, err error) {
+// Load reads the private key at path.
+func Load(path string) (ed25519.PrivateKey, error) {
 	raw, err := os.ReadFile(path)
-	if err == nil {
-		priv, err = parse(raw)
-		return priv, false, err
+	if err != nil {
+		return nil, fmt.Errorf("keystore: cannot read %s: %w", path, err)
 	}
+	return parse(raw)
+}
+
+// LoadOrCreate is Load, but creates the key (mode 0600) if the file
+// doesn't exist.
+func LoadOrCreate(path string) (priv ed25519.PrivateKey, created bool, err error) {
+	priv, err = Load(path)
 	if !errors.Is(err, os.ErrNotExist) {
-		return nil, false, fmt.Errorf("keystore: cannot read %s: %w", path, err)
+		return priv, false, err
 	}
 
 	_, priv, err = ed25519.GenerateKey(rand.Reader)

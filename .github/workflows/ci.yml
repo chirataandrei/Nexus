@@ -25,9 +25,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"
-      - run: go test -run '^$' -fuzz=FuzzParse -fuzztime=20s ./internal/parser
-      - run: go test -run '^$' -fuzz='FuzzVerify$' -fuzztime=20s ./internal/identity
-      - run: go test -run '^$' -fuzz=FuzzVerifySecret -fuzztime=10s ./internal/identity
+      - run: go test -run '^$' -fuzz=FuzzParse -fuzztime=20s ./tests/parser
+      - run: go test -run '^$' -fuzz='FuzzVerify$' -fuzztime=20s ./tests/identity
+      - run: go test -run '^$' -fuzz=FuzzVerifySecret -fuzztime=10s ./tests/identity
 
   # The official MCP Go SDK (client + server) talking through the real
   # gateway binary. Separate module: the SDK needs a newer Go than the gateway.
@@ -38,4 +38,4 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25"
-      - run: cd integration/mcp && GOWORK=off go test -count=1 -timeout 120s ./...
+      - run: cd tests/mcp-e2e && GOWORK=off go test -count=1 -timeout 120s ./...

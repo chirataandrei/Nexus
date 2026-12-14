@@ -40,7 +40,7 @@ The log line shows `protocol=MCP jsonrpc_method=tools/call mcp_tool=read_email r
 
 ## Testing against the real thing
 
-`integration/mcp` puts the gateway binary between the official MCP Go SDK client and server over Streamable HTTP: initialize, notifications, `tools/list`, `tools/call` and SSE streams. It checks that a tool outside the agent's scopes never reaches the server and that the ledger has the right tool names. Run it with `make test-mcp` (Go 1.25+, separate module).
+`tests/mcp-e2e` puts the gateway binary between the official MCP Go SDK client and server over Streamable HTTP: initialize, notifications, `tools/list`, `tools/call` and SSE streams. It checks that a tool outside the agent's scopes never reaches the server and that the ledger has the right tool names. Run it with `make test-mcp` (Go 1.25+, separate module).
 
 It caught one real bug: SSE responses were buffered until the upstream closed, which stalled MCP sessions. They're now streamed through, and usage is metered when the stream ends.
 

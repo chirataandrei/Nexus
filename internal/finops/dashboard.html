@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nexus FinOps</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 2rem; background:#0b1220; color:#e6e9ef; }
+  h1 { font-size: 1.3rem; margin-bottom: 0.2rem; }
+  p.sub { color:#8d97ab; margin-top:0; }
+  table { width:100%; border-collapse: collapse; margin-top:1.2rem; }
+  th, td { text-align:left; padding:0.5rem 0.7rem; border-bottom:1px solid #1f2937; font-size:0.9rem; }
+  th { color:#8d97ab; font-weight:600; text-transform:uppercase; font-size:0.72rem; letter-spacing:0.04em; }
+  .over { color:#ff6b6b; font-weight:600; }
+  .ok { color:#4ade80; }
+  form { margin-top:2rem; display:flex; gap:0.6rem; flex-wrap:wrap; align-items:flex-end; }
+  label { display:flex; flex-direction:column; font-size:0.78rem; color:#8d97ab; gap:0.25rem; }
+  input { background:#111827; border:1px solid #1f2937; color:#e6e9ef; padding:0.4rem 0.5rem; border-radius:6px; }
+  button { background:#3b82f6; border:none; color:white; padding:0.5rem 0.9rem; border-radius:6px; cursor:pointer; font-size:0.85rem; }
+  button:hover { background:#2563eb; }
+  #status { margin-top:0.6rem; font-size:0.85rem; color:#8d97ab; }
+</style>
+</head>
+<body>
+  <h1>Nexus FinOps</h1>
+  <p class="sub">Current consumption per agent (reset daily, UTC) and budget policies.</p>
+  <label>Admin token <input id="token" type="password" autocomplete="off" placeholder="paste the admin token"></label>
+
+  <table id="usage-table">
+    <thead>
+      <tr><th>Agent</th><th>Spent today</th><th>Daily budget</th><th>Active tasks</th></tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <form id="policy-form">
+    <label>Agent ID <input name="agent_id" required></label>
+    <label>Daily budget (USD) <input name="daily_budget_usd" type="number" step="0.01" min="0" required></label>
+    <label>Max tokens / task <input name="max_tokens_per_task" type="number" step="1" min="0" required></label>
+    <label>Max cost / request (USD, blank = default) <input name="max_cost_per_request_usd" type="number" step="0.0001" min="0"></label>
+    <button type="submit">Save policy</button>
+  </form>
+  <div id="status"></div>
+
+<script>
+const tokenInput = document.getElementById('token');
+try { tokenInput.value = sessionStorage.getItem('nexusAdminToken') || ''; } catch (e) {}
+tokenInput.addEventListener('change', () => {
+  try { sessionStorage.setItem('nexusAdminToken', tokenInput.value); } catch (e) {}
+  loadUsage();
+});
+function authHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  if (tokenInput.value) h['Authorization'] = 'Bearer ' + tokenInput.value;
+  return h;
+}
+
+async function loadUsage() {
+  const res = await fetch('/nexus/finops/usage', { headers: authHeaders() });
+  const statusEl = document.getElementById('status');
+  if (!res.ok) {
+    statusEl.textContent = res.status === 401 ? 'Enter the admin token to see usage.' : 'Error: ' + await res.text();
+    return;
+  }
+  const rows = await res.json();
+  const tbody = document.querySelector('#usage-table tbody');
+  tbody.innerHTML = '';
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    const over = row.daily_budget_usd > 0 && row.spent_usd_today >= row.daily_budget_usd;
+    const tasks = row.task_tokens ? Object.entries(row.task_tokens).map(([t, n]) => t + ': ' + n + ' tok').join(', ') : '-';
+    const cells = [
+      [row.agent_id, ''],
+      ['$' + row.spent_usd_today.toFixed(4), over ? 'over' : 'ok'],
+      [row.daily_budget_usd > 0 ? '$' + row.daily_budget_usd.toFixed(2) : 'unlimited', ''],
+      [tasks, ''],
+    ];
+    for (const [text, cls] of cells) { // IDs come from clients: never innerHTML
+      const td = document.createElement('td');
+      td.textContent = text;
+      if (cls) td.className = cls;
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+}
+
+document.getElementById('policy-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const form = ev.target;
+  const payload = {
+    agent_id: form.agent_id.value,
+    daily_budget_usd: parseFloat(form.daily_budget_usd.value),
+    max_tokens_per_task: parseInt(form.max_tokens_per_task.value, 10),
+    max_cost_per_request_usd: form.max_cost_per_request_usd.value ? parseFloat(form.max_cost_per_request_usd.value) : 0,
+  };
+  const res = await fetch('/nexus/finops/policies', { method: 'POST', headers: authHeaders({'Content-Type':'application/json'}), body: JSON.stringify(payload) });
+  const statusEl = document.getElementById('status');
+  if (res.ok) {
+    statusEl.textContent = 'Policy saved for ' + payload.agent_id + '.';
+    await loadUsage();
+  } else {
+    statusEl.textContent = 'Error: ' + await res.text();
+  }
+});
+
+loadUsage();
+setInterval(loadUsage, 5000);
+</script>
+</body>
+</html>

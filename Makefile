@@ -9,12 +9,12 @@ agentctl:
 run: build
 	./bin/nexus-gateway -config configs/config.json
 
-# test runs only the gateway (server) module's tests.
+# test runs the gateway's tests (tests/).
 test:
 	go test ./... -v
 
-# test-all also runs the client SDK's tests (a separate Go module in
-# sdk/), using go.work to resolve both from a single place.
+# test-all also runs the client SDK's tests (sdk/tests, a separate Go
+# module), using go.work to resolve both from a single place.
 test-all:
 	go test ./... ./sdk/... -v
 
@@ -27,7 +27,7 @@ fmt:
 # test-mcp runs the official MCP Go SDK client and server through the real
 # gateway binary (separate module, needs Go 1.25+).
 test-mcp:
-	cd integration/mcp && GOWORK=off go test -count=1 -timeout 120s ./...
+	cd tests/mcp-e2e && GOWORK=off go test -count=1 -timeout 120s ./...
 
 # test-race runs everything under the Go race detector (what CI runs).
 test-race:
@@ -38,6 +38,7 @@ test-race:
 bench:
 	go run ./cmd/nexus-bench -c 50 -d 10s
 
-# demo runs a ~60s end-to-end walkthrough against a fake upstream.
+# demo opens the story of a hijacked agent, with and without Nexus, in the
+# browser.
 demo:
-	DEMO_PAUSE=2 ./scripts/demo.sh
+	go run ./cmd/nexus-demo

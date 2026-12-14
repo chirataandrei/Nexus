@@ -1,3 +1,9 @@
+// Package finops enforces per-agent budgets on the request path: spend
+// is read from each LLM response, and the next request is refused once
+// the daily budget or the per-task token limit is used up.
+//
+// policy.go has the limits, tracker.go what was spent, enforcer.go the
+// check before a request, recorder.go the metering after it.
 package finops
 
 import (
@@ -8,19 +14,6 @@ import (
 	"sync"
 )
 
-// FallbackMaxCostPerRequestUSD is reserved per request (capped at the
-// daily budget) when a budgeted agent has no max_cost_per_request_usd.
-// Without some reservation, a burst of parallel requests could overshoot
-// the budget.
-const FallbackMaxCostPerRequestUSD = 1.0
-
-func effective(p AgentPolicy) AgentPolicy {
-	if p.DailyBudgetUSD > 0 && p.MaxCostPerRequestUSD <= 0 {
-		p.MaxCostPerRequestUSD = math.Min(p.DailyBudgetUSD, FallbackMaxCostPerRequestUSD)
-	}
-	return p
-}
-
 // AgentPolicy limits are off when 0. The day is a UTC calendar day.
 type AgentPolicy struct {
 	AgentID          string  `json:"agent_id"`
@@ -29,6 +22,20 @@ type AgentPolicy struct {
 	// MaxCostPerRequestUSD is reserved while a request is in flight, so
 	// parallel requests can't overshoot the budget together.
 	MaxCostPerRequestUSD float64 `json:"max_cost_per_request_usd"`
+}
+
+// FallbackMaxCostPerRequestUSD is reserved per request (capped at the
+// daily budget) when a budgeted agent has no max_cost_per_request_usd.
+// Without some reservation, a burst of parallel requests could overshoot
+// the budget.
+const FallbackMaxCostPerRequestUSD = 1.0
+
+// effective fills in the fallback reservation.
+func effective(p AgentPolicy) AgentPolicy {
+	if p.DailyBudgetUSD > 0 && p.MaxCostPerRequestUSD <= 0 {
+		p.MaxCostPerRequestUSD = math.Min(p.DailyBudgetUSD, FallbackMaxCostPerRequestUSD)
+	}
+	return p
 }
 
 type policiesFile struct {

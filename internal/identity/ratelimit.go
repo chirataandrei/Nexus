@@ -1,6 +1,8 @@
 package identity
 
 import (
+	"net"
+	"net/http"
 	"sync"
 	"time"
 )
@@ -16,7 +18,7 @@ type FailureLimiter struct {
 	now     func() time.Time
 }
 
-// max <= 0 disables the limiter.
+// NewFailureLimiter with max <= 0 never blocks.
 func NewFailureLimiter(max int, window time.Duration) *FailureLimiter {
 	return &FailureLimiter{max: max, window: window, maxKeys: 10000, fails: make(map[string][]time.Time), now: time.Now}
 }
@@ -80,4 +82,38 @@ func (l *FailureLimiter) Reset(key string) {
 	l.mu.Lock()
 	delete(l.fails, key)
 	l.mu.Unlock()
+}
+
+// TokenLimits keys failures by client IP (RemoteAddr; X-Forwarded-For is
+// not trusted) and by agent+IP, so nobody can lock an agent out from
+// another address.
+type TokenLimits struct {
+	PerIP    *FailureLimiter
+	PerAgent *FailureLimiter
+}
+
+// NewTokenLimits allows perIP failures per client IP and perAgent per
+// agent+IP within window. Zero values mean 20, 5 and one minute.
+func NewTokenLimits(perIP, perAgent int, window time.Duration) TokenLimits {
+	if perIP <= 0 {
+		perIP = 20
+	}
+	if perAgent <= 0 {
+		perAgent = 5
+	}
+	if window <= 0 {
+		window = time.Minute
+	}
+	return TokenLimits{
+		PerIP:    NewFailureLimiter(perIP, window),
+		PerAgent: NewFailureLimiter(perAgent, window),
+	}
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }

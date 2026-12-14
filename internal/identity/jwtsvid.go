@@ -1,6 +1,11 @@
 // Package identity issues and checks agent identities: short-lived,
 // Ed25519-signed JWT-SVIDs (after SPIFFE/WIMSE) in place of static API
 // keys. The JWT code is hand-rolled to stay on the standard library.
+//
+// An agent proves who it is once, in token_handler.go (registry.go,
+// secret.go and ratelimit.go behind it), and gets a token from issuer.go.
+// validator.go then checks that token on every request, along with
+// revocation.go. jwtsvid.go is the token format.
 package identity
 
 import (

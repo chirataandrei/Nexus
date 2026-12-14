@@ -116,10 +116,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	ledger := finops.NewLedger()
+	tracker := finops.NewTracker()
 
 	plain, _ := proxy.NewServer(cfg, nil, nil, nil, discard{})
-	full, _ := proxy.NewServer(cfg, fixedAgent{}, finops.NewEnforcer(policies, ledger), finops.NewRecorder(ledger), discard{})
+	full, _ := proxy.NewServer(cfg, fixedAgent{}, finops.NewEnforcer(policies, tracker), finops.NewRecorder(tracker), discard{})
 
 	// The real compliance ledger: every request writes request_received and
 	// response_returned records, each durable on disk before it returns.
@@ -130,13 +130,13 @@ func main() {
 	}
 	defer chain.Close()
 	ledgerAudit := compliance.NewSink(chain, nil, 4096)
-	withLedger, _ := proxy.NewServer(cfg, fixedAgent{}, finops.NewEnforcer(policies, ledger), finops.NewRecorder(ledger), ledgerAudit)
-	gwLedger := httptest.NewServer(withLedger.Handler())
+	withLedger, _ := proxy.NewServer(cfg, fixedAgent{}, finops.NewEnforcer(policies, tracker), finops.NewRecorder(tracker), ledgerAudit)
+	gwLedger := httptest.NewServer(withLedger)
 	defer gwLedger.Close()
 
-	gwPlain := httptest.NewServer(plain.Handler())
+	gwPlain := httptest.NewServer(plain)
 	defer gwPlain.Close()
-	gwFull := httptest.NewServer(full.Handler())
+	gwFull := httptest.NewServer(full)
 	defer gwFull.Close()
 
 	body := `{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"echo","arguments":{"text":"hello"}}}`
@@ -158,7 +158,7 @@ func main() {
 	}
 }
 
-// discard is an AuditSink that drops every record, so the benchmark
+// discard is an audit.Sink that drops every record, so the benchmark
 // measures the gateway's work rather than terminal I/O.
 type discard struct{}
 
