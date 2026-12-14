@@ -109,7 +109,7 @@ func TokenHandler(registry *Registry, issuer *Issuer, suspension SuspensionCheck
 			ttl = maxTTL
 		}
 
-		token, claims, err := issuer.IssueSVID(req.AgentID, req.TaskID, scopes, ttl)
+		token, claims, err := issuer.IssueToken(req.AgentID, req.TaskID, scopes, ttl)
 		if err != nil {
 			slog.Error("nexus.identity.issue_failed", "event", "token_issue_failed", "agent_id", req.AgentID, "error", err.Error())
 			http.Error(w, "cannot issue token", http.StatusInternalServerError)

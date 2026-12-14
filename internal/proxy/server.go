@@ -77,7 +77,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta.UpstreamName = rt.name
-	meta.RequiredScope = rt.scopeFor(meta.MCPTool)
+	var toolListed bool
+	meta.RequiredScope, toolListed = rt.scopeFor(meta.MCPTool)
 
 	// With per-tool scopes the gateway must be sure which tool is called.
 	if len(rt.toolScopes) > 0 && meta.ToolCheckProblem != "" {
@@ -88,6 +89,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.validator.Validate(r.Context(), meta, r); err != nil {
 		s.reject(w, meta, http.StatusUnauthorized, "identity_validation_failed: "+err.Error(), "invalid or expired identity")
+		return
+	}
+	// After Validate, so the ledger names the agent and strangers can't
+	// probe for tool names.
+	if !toolListed {
+		s.reject(w, meta, http.StatusForbidden, fmt.Sprintf("tool_not_listed: %q has no entry in tool_scopes", meta.MCPTool),
+			"this tool is not available through the gateway")
 		return
 	}
 

@@ -38,7 +38,7 @@ Nexus Gateway stă între agenții AI și serviciile pe care le folosesc (OpenAI
 | 2 | Are prea multe încercări greșite? | `identity/ratelimit.go` |
 | 3 | E suspendat? | `control/suspension.go` |
 | 4 | Secretul e corect? | `identity/registry.go`, `identity/secret.go` |
-| 5 | Primește tokenul semnat | `identity/issuer.go`, `identity/jwtsvid.go` |
+| 5 | Primește tokenul semnat | `identity/issuer.go`, `identity/token.go` |
 
 **Apoi, cu tokenul, trimite cereri obișnuite**, de exemplu la `/v1/openai/chat/completions`. Toată secvența e în `proxy/server.go`:
 
@@ -46,7 +46,7 @@ Nexus Gateway stă între agenții AI și serviciile pe care le folosesc (OpenAI
 |---|---|---|---|
 | 1 | Citește cererea și recunoaște tool-ul apelat | `parser/parser.go`, `mcp/` | `400` |
 | 2 | Alege destinația după începutul adresei | `proxy/route.go` | `404` |
-| 3 | Verifică tokenul și permisiunea | `identity/validator.go` | `401` |
+| 3 | Verifică tokenul și permisiunea, apoi dacă tool-ul e pe listă | `identity/validator.go`, `proxy/route.go` | `401`, `403` |
 | 4 | Verifică bugetul și rezervă costul maxim | `finops/enforcer.go`, `finops/tracker.go` | `429` |
 | 5 | Scrie cererea în registru | `compliance/sink.go`, `compliance/chain.go` | `503` |
 | 6 | Înlocuiește tokenul cu cheia reală și trimite | `proxy/forward.go` | `502` |
@@ -100,7 +100,7 @@ Ordinea contează. Cererea e scrisă în registru **înainte** să plece, așa c
 
 **[`route.go`](../internal/proxy/route.go)** decide unde merge cererea.
 - `matchRoute` alege destinația. Câștigă prefixul cel mai lung, deci `/v1/openai` are prioritate față de `/v1`.
-- `scopeFor` spune ce permisiune e necesară: cea a tool-ului, dacă are una proprie, altfel cea generală a destinației.
+- `scopeFor` spune ce permisiune e necesară: cea a tool-ului, dacă destinația are `tool_scopes`, altfel cea generală. Un tool care nu e în listă e refuzat cu `403`.
 
 **[`forward.go`](../internal/proxy/forward.go)** trimite cererea la destinație.
 - `rewriteRequest` e locul în care **tokenul agentului e scos și cheia reală e pusă**. Șterge `Authorization`, `X-Api-Key` și `Cookie`, apoi adaugă cheia.
@@ -135,7 +135,7 @@ Ordinea contează. Cererea e scrisă în registru **înainte** să plece, așa c
 
 **[`issuer.go`](../internal/identity/issuer.go)** creează tokenul: cine e agentul, la ce task lucrează, ce are voie, când expiră și un număr unic (`jti`), cu care poate fi revocat.
 
-**[`jwtsvid.go`](../internal/identity/jwtsvid.go)** e formatul tokenului. `Sign` îl semnează, iar `Verify` verifică semnătura și valabilitatea. Nimeni nu poate modifica un token fără cheia gateway-ului.
+**[`token.go`](../internal/identity/token.go)** e formatul tokenului. `Sign` îl semnează, iar `Verify` verifică semnătura și valabilitatea. Nimeni nu poate modifica un token fără cheia gateway-ului.
 
 **[`validator.go`](../internal/identity/validator.go)** verifică tokenul **la fiecare cerere**: semnătura, expirarea, revocarea, suspendarea și permisiunea. După ce semnătura e confirmată, completează câmpurile `Verified…` din `RequestMeta`, chiar dacă cererea e refuzată apoi. Așa, registrul spune cine a încercat.
 
@@ -274,7 +274,7 @@ Testul clientului Go e în `sdk/tests/`, pentru că `sdk/` e modul separat.
 | Termen | Înseamnă |
 |---|---|
 | **Upstream** | Destinația: OpenAI, Anthropic sau un serviciu intern. |
-| **Token (identitate)** | Legitimația temporară a agentului. Formatul se numește JWT-SVID. |
+| **Token (identitate)** | Legitimația temporară a agentului. E un JWT semnat, cu un identificator în stil SPIFFE. Nu e un JWT-SVID standard. |
 | **Token (consum)** | Unitatea în care modelele AI măsoară textul și costul. |
 | **Scope** | O permisiune, de exemplu `tools:email:read`. |
 | **Hash** | Amprenta unor date: dacă schimbi o literă, amprenta e alta. |

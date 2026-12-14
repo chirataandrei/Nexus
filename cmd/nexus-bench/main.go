@@ -2,12 +2,14 @@
 // adds on top of calling an upstream directly. It starts a fake local
 // upstream and the gateway in-process, then drives both with the same
 // closed-loop load (N workers, each sending requests back to back) and
-// prints requests/second, p50, p95 and p99 for each path. The last
-// scenario includes the real compliance ledger with an fsync per record.
+// prints requests/second, p50, p95 and p99 for each path. Each gateway
+// scenario adds one part: the token check, budgets, then the real ledger,
+// where every record is fsynced.
 package main
 
 import (
-	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"flag"
 	"fmt"
 	"io"
@@ -24,18 +26,12 @@ import (
 	"nexus-gateway/internal/compliance"
 	"nexus-gateway/internal/config"
 	"nexus-gateway/internal/finops"
+	"nexus-gateway/internal/identity"
 	"nexus-gateway/internal/parser"
 	"nexus-gateway/internal/proxy"
 )
 
 const llmResponse = `{"id":"x","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`
-
-type fixedAgent struct{}
-
-func (fixedAgent) Validate(_ context.Context, m *parser.RequestMeta, _ *http.Request) error {
-	m.VerifiedAgentID, m.VerifiedTaskID = "bench-agent", "bench-task"
-	return nil
-}
 
 type result struct {
 	name      string
@@ -51,7 +47,7 @@ func (r result) pct(p float64) time.Duration {
 	return r.latencies[int(float64(len(r.latencies)-1)*p)]
 }
 
-func run(name, url string, workers int, dur time.Duration, body string) result {
+func run(name, url string, workers int, dur time.Duration, token, body string) result {
 	client := &http.Client{Transport: &http.Transport{
 		MaxIdleConns: workers * 2, MaxIdleConnsPerHost: workers * 2,
 	}}
@@ -69,7 +65,10 @@ func run(name, url string, workers int, dur time.Duration, body string) result {
 			local := make([]time.Duration, 0, 4096)
 			for time.Now().Before(deadline) {
 				t0 := time.Now()
-				resp, err := client.Post(url, "application/json", strings.NewReader(body))
+				req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+token)
+				resp, err := client.Do(req)
 				if err != nil {
 					continue
 				}
@@ -103,7 +102,7 @@ func main() {
 
 	cfg := &config.Config{
 		ListenAddr: ":0", MaxBodyBytes: 1 << 20,
-		Upstreams: []config.Upstream{{Name: "llm", PathPrefix: "/v1/llm", TargetURL: upstream.URL, PricePerThousandTokensUSD: 0.001}},
+		Upstreams: []config.Upstream{{Name: "llm", PathPrefix: "/v1/llm", TargetURL: upstream.URL, RequiredScope: "llm:invoke", PricePerThousandTokensUSD: 0.001}},
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 
@@ -118,8 +117,27 @@ func main() {
 	}
 	tracker := finops.NewTracker()
 
+	// A real token, checked on every request as in production.
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	issuer, err := identity.NewIssuer("bench.trust", time.Hour, key)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	token, _, err := issuer.IssueToken("bench-agent", "bench-task", []string{"llm:invoke"}, *dur*10+time.Hour)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	validator := identity.NewSPIFFEValidator(issuer.PublicKey(), "bench.trust", nil).WithRevocations(identity.NewRevocationList())
+
 	plain, _ := proxy.NewServer(cfg, nil, nil, nil, discard{})
-	full, _ := proxy.NewServer(cfg, fixedAgent{}, finops.NewEnforcer(policies, tracker), finops.NewRecorder(tracker), discard{})
+	withToken, _ := proxy.NewServer(cfg, validator, nil, nil, discard{})
+	full, _ := proxy.NewServer(cfg, validator, finops.NewEnforcer(policies, tracker), finops.NewRecorder(tracker), discard{})
 
 	// The real compliance ledger: every request writes request_received and
 	// response_returned records, each durable on disk before it returns.
@@ -130,24 +148,27 @@ func main() {
 	}
 	defer chain.Close()
 	ledgerAudit := compliance.NewSink(chain, nil, 4096)
-	withLedger, _ := proxy.NewServer(cfg, fixedAgent{}, finops.NewEnforcer(policies, tracker), finops.NewRecorder(tracker), ledgerAudit)
+	withLedger, _ := proxy.NewServer(cfg, validator, finops.NewEnforcer(policies, tracker), finops.NewRecorder(tracker), ledgerAudit)
 	gwLedger := httptest.NewServer(withLedger)
 	defer gwLedger.Close()
 
 	gwPlain := httptest.NewServer(plain)
 	defer gwPlain.Close()
+	gwToken := httptest.NewServer(withToken)
+	defer gwToken.Close()
 	gwFull := httptest.NewServer(full)
 	defer gwFull.Close()
 
 	body := `{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"echo","arguments":{"text":"hello"}}}`
 	// Warm-up so connection setup and runtime ramp-up don't skew results.
-	run("warmup", upstream.URL+"/v1/llm", *workers, 2*time.Second, body)
+	run("warmup", upstream.URL+"/v1/llm", *workers, 2*time.Second, token, body)
 
 	results := []result{
-		run("direct (no gateway)", upstream.URL+"/v1/llm", *workers, *dur, body),
-		run("gateway: proxy + parse", gwPlain.URL+"/v1/llm", *workers, *dur, body),
-		run("gateway: + FinOps budget/spend", gwFull.URL+"/v1/llm", *workers, *dur, body),
-		run("gateway: + FinOps + ledger fsync", gwLedger.URL+"/v1/llm", *workers, *dur, body),
+		run("direct (no gateway)", upstream.URL+"/v1/llm", *workers, *dur, token, body),
+		run("gateway: proxy + parse", gwPlain.URL+"/v1/llm", *workers, *dur, token, body),
+		run("gateway: + token check", gwToken.URL+"/v1/llm", *workers, *dur, token, body),
+		run("gateway: + token + budget", gwFull.URL+"/v1/llm", *workers, *dur, token, body),
+		run("gateway: + token + budget + ledger", gwLedger.URL+"/v1/llm", *workers, *dur, token, body),
 	}
 	fmt.Printf("workers=%d duration=%s body=%dB\n\n", *workers, *dur, len(body))
 	fmt.Printf("%-34s %10s %10s %10s %10s %10s\n", "scenario", "req/s", "p50", "p95", "p99", "added p50")

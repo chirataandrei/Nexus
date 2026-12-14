@@ -1,11 +1,13 @@
 // Package identity issues and checks agent identities: short-lived,
-// Ed25519-signed JWT-SVIDs (after SPIFFE/WIMSE) in place of static API
-// keys. The JWT code is hand-rolled to stay on the standard library.
+// Ed25519-signed JWTs in place of static API keys. The subject is a SPIFFE
+// ID, but these are not standard JWT-SVIDs: those need an aud claim and
+// don't allow EdDSA. Only this gateway issues and accepts them. The JWT
+// code is hand-rolled to stay on the standard library.
 //
 // An agent proves who it is once, in token_handler.go (registry.go,
 // secret.go and ratelimit.go behind it), and gets a token from issuer.go.
 // validator.go then checks that token on every request, along with
-// revocation.go. jwtsvid.go is the token format.
+// revocation.go. token.go is the token format.
 package identity
 
 import (
@@ -22,7 +24,7 @@ import (
 
 const (
 	Algorithm = "EdDSA"
-	TokenType = "JWT-SVID"
+	TokenType = "JWT"
 )
 
 type header struct {
@@ -46,7 +48,7 @@ type Claims struct {
 
 func Sign(priv ed25519.PrivateKey, claims Claims) (string, error) {
 	if len(priv) != ed25519.PrivateKeySize {
-		return "", errors.New("jwtsvid: invalid Ed25519 private key")
+		return "", errors.New("token: invalid Ed25519 private key")
 	}
 	h, err := encodePart(header{Alg: Algorithm, Typ: TokenType, Kid: keystore.KeyID(priv.Public().(ed25519.PublicKey))})
 	if err != nil {
@@ -75,30 +77,30 @@ func Verify(pub ed25519.PublicKey, token string) (Claims, error) {
 	var claims Claims
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return claims, errors.New("jwtsvid: invalid token format (expected header.claims.signature)")
+		return claims, errors.New("token: invalid token format (expected header.claims.signature)")
 	}
 
 	var hdr header
 	if err := decodePart(parts[0], &hdr); err != nil {
-		return claims, fmt.Errorf("jwtsvid: invalid header: %w", err)
+		return claims, fmt.Errorf("token: invalid header: %w", err)
 	}
 	if hdr.Alg != Algorithm {
-		return claims, fmt.Errorf("jwtsvid: unknown or disallowed algorithm: %q", hdr.Alg)
+		return claims, fmt.Errorf("token: unknown or disallowed algorithm: %q", hdr.Alg)
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil || !ed25519.Verify(pub, []byte(parts[0]+"."+parts[1]), sig) {
-		return claims, errors.New("jwtsvid: invalid signature")
+		return claims, errors.New("token: invalid signature")
 	}
 	if err := decodePart(parts[1], &claims); err != nil {
-		return claims, fmt.Errorf("jwtsvid: invalid claims: %w", err)
+		return claims, fmt.Errorf("token: invalid claims: %w", err)
 	}
 
 	now := time.Now().Unix()
 	if claims.ExpiresAt != 0 && now >= claims.ExpiresAt {
-		return claims, errors.New("jwtsvid: token expired")
+		return claims, errors.New("token: token expired")
 	}
 	if claims.NotBefore != 0 && now < claims.NotBefore {
-		return claims, errors.New("jwtsvid: token not yet valid (nbf is in the future)")
+		return claims, errors.New("token: token not yet valid (nbf is in the future)")
 	}
 	return claims, nil
 }
@@ -106,7 +108,7 @@ func Verify(pub ed25519.PublicKey, token string) (Claims, error) {
 func encodePart(v any) (string, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		return "", fmt.Errorf("jwtsvid: %w", err)
+		return "", fmt.Errorf("token: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }

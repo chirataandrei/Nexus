@@ -18,7 +18,8 @@ type Upstream struct {
 	// reported by the upstream. 0 means the upstream isn't billed.
 	PricePerThousandTokensUSD float64 `json:"price_per_1k_tokens_usd,omitempty"`
 	// ToolScopes maps an MCP tool name to the scope it requires. For a
-	// tools/call on a listed tool it replaces RequiredScope.
+	// tools/call on a listed tool it replaces RequiredScope. If it's set,
+	// calls to any other tool are refused.
 	ToolScopes map[string]string `json:"tool_scopes,omitempty"`
 	// APIKeyEnv names the environment variable with the upstream's real API
 	// key. The gateway adds the key to forwarded requests; agents never see

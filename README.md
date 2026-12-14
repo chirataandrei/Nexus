@@ -8,10 +8,10 @@ A reverse proxy that sits between AI agents and the LLM APIs and internal tools 
 
 It does four things:
 
-- **Identity.** Agents never hold API keys. Each one trades a pre-shared secret for a short-lived signed token (a JWT-SVID, as in SPIFFE) tied to one task and a set of scopes.
+- **Identity.** Agents never hold API keys. Each one trades a pre-shared secret for a short-lived signed token tied to one task and a set of scopes.
 - **Budgets.** Per-agent daily spend and per-task token limits, checked before the request goes out. Spend is read from the `usage` field of each response.
 - **Audit.** Every request goes into an append-only, hash-chained ledger whose head is periodically signed, so edits, deletions and full rewrites are detectable.
-- **MCP.** It recognizes Model Context Protocol traffic, so a `tools/call` can need its own scope (`read_email` allowed, `delete_email` not).
+- **MCP.** It recognizes Model Context Protocol traffic, so a `tools/call` can need its own scope (`read_email` allowed, `delete_email` not). Tools without one are refused.
 
 Operators can suspend an agent or revoke a single token at any time.
 
@@ -89,7 +89,7 @@ Each upstream names the environment variable that holds its key:
 
 A request goes through: parse body, match route, check the token, reserve budget, write the audit record, swap the token for the real API key, forward, record spend, write the response record.
 
-**Tokens** are Ed25519-signed JWTs with `sub = spiffe://<trust-domain>/agent/<id>/task/<task>`, a `kid`, a unique `jti`, and 5 minutes of life by default (24h at most). An agent can ask for fewer scopes than its `allowed_scopes`, never more. The signing key is a 0600 file; to rotate it, replace the file and put the old public key (`nexus-agentctl -show-pubkey old.json`) in `identity_retired_keys_file` until old tokens expire.
+**Tokens** are Ed25519-signed JWTs. They use SPIFFE IDs but aren't standard JWT-SVIDs, which need an `aud` claim and don't allow EdDSA; only this gateway reads them. They carry `sub = spiffe://<trust-domain>/agent/<id>/task/<task>`, a `kid`, a unique `jti`, and 5 minutes of life by default (24h at most). An agent can ask for fewer scopes than its `allowed_scopes`, never more. The signing key is a 0600 file; to rotate it, replace the file and put the old public key (`nexus-agentctl -show-pubkey old.json`) in `identity_retired_keys_file` until old tokens expire.
 
 Secrets are stored as salted PBKDF2-SHA256 (600k iterations). Failed logins are limited per IP (20/min) and per agent+IP (5/min), and an unknown agent costs as much as a wrong secret.
 
@@ -103,17 +103,18 @@ See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for what this does and doesn't 
 
 ## Performance
 
-`make bench` runs 50 workers for 10 s per scenario against a local fake upstream, on an Apple Silicon laptop:
+`make bench` runs 50 workers for 10 s per scenario against a local fake upstream. Rounded results of several runs on an Apple M4 laptop:
 
 | scenario | req/s | p50 | p99 |
 |---|---|---|---|
-| direct, no gateway | 133k | 243 µs | 1.11 ms |
-| gateway, proxy + parse | 75k | 566 µs | 1.89 ms |
-| gateway + budgets | 77k | 568 µs | 1.82 ms |
-| gateway + budgets + ledger, 50 workers | 713 | 70 ms | 113 ms |
-| same, 200 workers | 1,173 | 152 ms | 330 ms |
+| direct, no gateway | 170k | 0.24 ms | 1.0 ms |
+| gateway, proxy + parse | 77k | 0.56 ms | 1.8 ms |
+| + token check | 54k | 0.80 ms | 2.6 ms |
+| + budgets | 53k | 0.83 ms | 2.6 ms |
+| + ledger, 50 workers | 670 | 80 ms | 116 ms |
+| same, 200 workers | 740 | 290 ms | 460 ms |
 
-The proxy adds about 0.3 ms. With the ledger on, the disk sets the pace: macOS `fsync` flushes the drive cache (~10 ms), Linux on a server SSD is much cheaper. Group commit made it about 5.5x faster than one fsync per record.
+Without the ledger, the gateway adds about 0.6 ms at this load. With it, the disk sets the pace: macOS `fsync` flushes the drive cache, which takes several milliseconds, and results vary from run to run. Group commit made the ledger about 5x faster than one `fsync` per record (128 req/s on the same machine).
 
 ## Limitations
 

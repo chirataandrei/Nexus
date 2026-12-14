@@ -9,7 +9,7 @@ cover. Each mitigation names the code and the test that exercises it.
 |---|---|
 | Identity signing key (`identity_key_file`) | Whoever holds it can mint a token for any agent and scope. |
 | Agent bootstrap secrets (`agents.json` holds only hashes) | Exchanged for tokens; a leaked secret lets an attacker impersonate that agent. |
-| JWT-SVIDs | Bearer credentials for upstreams, valid minutes. |
+| Agent tokens | Bearer credentials for the gateway, valid minutes. |
 | Admin token | Suspend/resume agents, revoke tokens, change budgets. |
 | Budget (money) | Runaway or abusive spend through the gateway. |
 | Compliance ledger + anchors | The audit trail regulators and incident responders rely on. |
@@ -43,6 +43,7 @@ cover. Each mitigation names the code and the test that exercises it.
 ### Privilege escalation
 - A token request may only ask for a subset of the agent's `allowed_scopes`; per-tool scopes (`tool_scopes`) are enforced per MCP call. **JSON-RPC batches are rejected (`400`)** because the scope is decided from one parsed message, so a batch would otherwise run `delete_email` under the upstream's broader scope. Tests: `TestServer_RejectsJSONRPCBatch`, `FuzzParse` (a batch never carries a tool name).
 - On upstreams with `tool_scopes`, a body the upstream might read differently than the gateway (duplicate or miscased fields, trailing data, not a JSON object) is rejected (`400`), so `{"name":"delete_email","Name":"read_email"}` can't pass as `read_email`. Test: `TestToolScopes_AmbiguousBodiesAreRefused`.
+- A tool that isn't in `tool_scopes` is refused (`403`), so a tool added to the server later, or a listed name in another spelling, isn't callable until someone gives it a scope. Test: `TestToolScopes_UnlistedToolIsRefused`.
 - **Residual:** only the `tools/call` name is inspected; arguments are not.
 
 ### Key compromise, restart and rotation

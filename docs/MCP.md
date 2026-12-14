@@ -26,7 +26,7 @@ The tool name shows up as `mcp_tool` in the stdout log, as `tool` in the ledger,
 }
 ```
 
-A `tools/call` for a listed tool needs that tool's scope instead of `required_scope`. Tools that aren't listed fall back to `required_scope`.
+A `tools/call` for a listed tool needs that tool's scope instead of `required_scope`. Once an upstream has `tool_scopes`, a tool that isn't listed is refused with `403`, so list every tool agents may call. To allow one without a permission of its own, map it to the `required_scope`. Other methods, such as `tools/list`, need `required_scope`. An upstream without `tool_scopes` uses `required_scope` for everything.
 
 So an agent whose token only has `tools:email:read` can call `read_email` but gets `401` for `delete_email`, even though both go to the same server.
 
