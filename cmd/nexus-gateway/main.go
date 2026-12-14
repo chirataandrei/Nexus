@@ -1,28 +1,24 @@
 // Command nexus-gateway runs the gateway between AI agents and their
 // upstreams (LLM APIs, internal services).
+//
+// main.go starts and stops the server, gateway.go builds its parts from
+// the configuration, and routes.go lists the endpoints.
 package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"nexus-gateway/internal/admin"
-	"nexus-gateway/internal/compliance"
 	"nexus-gateway/internal/config"
-	"nexus-gateway/internal/finops"
-	"nexus-gateway/internal/identity"
-	"nexus-gateway/internal/keystore"
-	"nexus-gateway/internal/logging"
-	"nexus-gateway/internal/proxy"
 )
 
 func main() {
@@ -31,144 +27,54 @@ func main() {
 
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
-	cfg, err := config.Load(*configPath)
-	if err != nil {
-		log.Fatalf("nexus-gateway: invalid configuration: %v", err)
-	}
-
-	// OpenChain verifies the whole ledger first and fails if it was edited.
-	chain, err := compliance.OpenChain(cfg.ComplianceLedgerFile, cfg.ComplianceRetentionMonths)
-	if err != nil {
-		log.Fatalf("nexus-gateway: the compliance chain is unavailable or corrupted: %v", err)
-	}
-	defer chain.Close()
-
-	// Anchors catch a rewrite of the whole file, which the hash chain alone
-	// can't.
-	if cfg.ComplianceAnchorFile != "" {
-		anchorPriv, created, err := keystore.LoadOrCreate(cfg.ComplianceAnchorKeyFile)
-		if err != nil {
-			log.Fatalf("nexus-gateway: anchor key: %v", err)
-		}
-		if created {
-			log.Printf("nexus-gateway: generated a new anchor key at %s (kid %s)", cfg.ComplianceAnchorKeyFile, keystore.KeyID(anchorPriv.Public().(ed25519.PublicKey)))
-		}
-		retired, err := keystore.LoadPublicKeys(cfg.ComplianceAnchorRetiredKeysFile)
-		if err != nil {
-			log.Fatalf("nexus-gateway: %v", err)
-		}
-		if err := chain.EnableAnchoring(cfg.ComplianceAnchorFile, anchorPriv, retired, cfg.AnchorEvery()); err != nil {
-			log.Fatalf("nexus-gateway: %v", err)
-		}
-		go chain.AnchorEvery(cfg.AnchorInterval())
-	}
-
-	suspensionRegistry := compliance.NewSuspensionRegistry()
-
-	agentsRegistry, err := identity.LoadRegistry(cfg.AgentsFile, cfg.MaxTokenTTL())
-	if err != nil {
-		log.Fatalf("nexus-gateway: cannot load agent registry: %v", err)
-	}
-	identityPriv, created, err := keystore.LoadOrCreate(cfg.IdentityKeyFile)
-	if err != nil {
-		log.Fatalf("nexus-gateway: identity key: %v", err)
-	}
-	issuer, err := identity.NewIssuer(cfg.TrustDomain, cfg.DefaultTokenTTL(), identityPriv)
-	if err != nil {
-		log.Fatalf("nexus-gateway: cannot initialize identity authority: %v", err)
-	}
-	if created {
-		log.Printf("nexus-gateway: generated a new identity key at %s (kid %s)", cfg.IdentityKeyFile, issuer.KeyID())
-	}
-	retiredIdentityKeys, err := keystore.LoadPublicKeys(cfg.IdentityRetiredKeysFile)
-	if err != nil {
+	if err := run(*configPath); err != nil {
 		log.Fatalf("nexus-gateway: %v", err)
 	}
-	revocations := identity.NewRevocationList()
-	// Replay suspensions and revocations so they survive a restart.
-	restored, err := compliance.RestoreState(cfg.ComplianceLedgerFile, suspensionRegistry, revocations)
-	if err != nil {
-		log.Fatalf("nexus-gateway: cannot restore security state from the ledger: %v", err)
-	}
-	if restored.Suspended > 0 || restored.Revoked > 0 {
-		log.Printf("nexus-gateway: restored from ledger: %d suspended agent(s), %d revocation record(s)", restored.Suspended, restored.Revoked)
-	}
-	validator := identity.NewSPIFFEValidator(issuer.PublicKey(), cfg.TrustDomain, suspensionRegistry).
-		WithRetiredKeys(retiredIdentityKeys).
-		WithRevocations(revocations)
-
-	finopsPolicies, err := finops.LoadPolicyRegistry(cfg.FinOpsPoliciesFile)
-	if err != nil {
-		log.Fatalf("nexus-gateway: cannot load FinOps policies: %v", err)
-	}
-	if finopsPolicies.Defaults().MaxCostPerRequestUSD <= 0 {
-		log.Printf("nexus-gateway: default_max_cost_per_request_usd is not set; reserving min(budget, $%.2f) per request so bursts cannot overshoot budgets; set it to your real worst-case cost to allow more requests in flight", finops.FallbackMaxCostPerRequestUSD)
-	}
-	ledger := finops.NewLedger()
-	budgetEnforcer := finops.NewEnforcer(finopsPolicies, ledger)
-	spendRecorder := finops.NewRecorder(ledger)
-
-	// Response records in the ledger carry the agent's spend for today.
-	complianceSink := compliance.NewSink(chain, ledger.Spent, cfg.MaxPromptExcerptBytes)
-	complianceSink.SetFailClosed(cfg.FailClosed())
-	if !cfg.FailClosed() {
-		log.Printf("nexus-gateway: WARNING compliance_fail_closed is false: requests are forwarded even if their audit record cannot be written")
-	}
-
-	audit := logging.Fanout(logging.NewStdoutLogger(), complianceSink)
-
-	srv, err := proxy.NewServer(cfg, validator, budgetEnforcer, spendRecorder, audit)
-	if err != nil {
-		log.Fatalf("nexus-gateway: cannot build the gateway: %v", err)
-	}
-
-	tokenLimits := identity.NewTokenLimits(cfg.TokenMaxFailuresPerIP, cfg.TokenMaxFailuresPerAgent,
-		time.Duration(cfg.TokenFailureWindowSeconds)*time.Second)
-	adminOnly := func(h http.HandlerFunc) http.Handler { return admin.Require(cfg.AdminTokenSHA256, h) }
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/nexus/identity/token", identity.TokenHandler(agentsRegistry, issuer, suspensionRegistry, tokenLimits))
-	if cfg.PublicUsageEndpoint {
-		log.Printf("nexus-gateway: WARNING public_usage_endpoint is true, /nexus/finops/usage needs no token")
-		mux.HandleFunc("/nexus/finops/usage", finops.UsageHandler(ledger, finopsPolicies))
-	} else {
-		mux.Handle("/nexus/finops/usage", adminOnly(finops.UsageHandler(ledger, finopsPolicies)))
-	}
-	mux.Handle("/nexus/finops/policies", adminOnly(finops.PoliciesHandler(finopsPolicies)))
-	mux.HandleFunc("/nexus/finops/dashboard", finops.DashboardHandler())
-	mux.Handle("/nexus/control/suspend", adminOnly(compliance.SuspendHandler(suspensionRegistry, chain)))
-	mux.Handle("/nexus/control/resume", adminOnly(compliance.ResumeHandler(suspensionRegistry, chain)))
-	mux.Handle("/nexus/control/revoke", adminOnly(compliance.RevokeHandler(revocations, chain)))
-	mux.Handle("/nexus/control/suspended", adminOnly(compliance.SuspendedListHandler(suspensionRegistry)))
-	mux.HandleFunc("/nexus/compliance/verify", compliance.VerifyHandler(chain))
-	mux.Handle("/", srv.Handler())
-
-	httpServer := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           mux,
-		ReadHeaderTimeout: cfg.ReadHeaderTimeout(),
-	}
-
-	go func() {
-		log.Printf("nexus-gateway: listening on %s (config %s, trust domain %s, ledger %s)", cfg.ListenAddr, *configPath, cfg.TrustDomain, cfg.ComplianceLedgerFile)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("nexus-gateway: server stopped with an error: %v", err)
-		}
-	}()
-
-	waitForShutdown(httpServer, cfg.ShutdownTimeout())
 }
 
-func waitForShutdown(srv *http.Server, timeout time.Duration) {
+func run(configPath string) error {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return fmt.Errorf("invalid configuration: %w", err)
+	}
+	// Take the port before touching any file: a second gateway started by
+	// mistake must not sign the ledger the first one is still writing.
+	ln, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	gw, err := newGateway(cfg)
+	if err != nil {
+		return err
+	}
+	defer gw.close()
+
+	srv := &http.Server{Handler: gw.routes(), ReadHeaderTimeout: cfg.ReadHeaderTimeout()}
+	log.Printf("nexus-gateway: listening on %s (config %s, trust domain %s, ledger %s)", cfg.ListenAddr, configPath, cfg.TrustDomain, cfg.ComplianceLedgerFile)
+	return serve(srv, ln, cfg.ShutdownTimeout())
+}
+
+// serve runs srv until SIGINT or SIGTERM, then gives requests in flight
+// up to timeout to finish.
+func serve(srv *http.Server, ln net.Listener, timeout time.Duration) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
-	<-stop
+
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(ln) }()
+
+	select {
+	case err := <-failed:
+		return fmt.Errorf("server stopped with an error: %w", err)
+	case <-stop:
+	}
 
 	log.Println("nexus-gateway: shutting down")
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Printf("nexus-gateway: forced shutdown after timeout: %v", err)
 	}
+	return nil
 }

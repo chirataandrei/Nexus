@@ -40,7 +40,7 @@ The log line shows `protocol=MCP jsonrpc_method=tools/call mcp_tool=read_email r
 
 ## Testing against the real thing
 
-`integration/mcp` puts the gateway binary between the official MCP Go SDK client and server over Streamable HTTP: initialize, notifications, `tools/list`, `tools/call` and SSE streams. It checks that a tool outside the agent's scopes never reaches the server and that the ledger has the right tool names. Run it with `make test-mcp` (Go 1.25+, separate module).
+`tests/mcp-e2e` puts the gateway binary between the official MCP Go SDK client and server over Streamable HTTP: initialize, notifications, `tools/list`, `tools/call` and SSE streams. It checks that a tool outside the agent's scopes never reaches the server and that the ledger has the right tool names. Run it with `make test-mcp` (Go 1.25+, separate module).
 
 It caught one real bug: SSE responses were buffered until the upstream closed, which stalled MCP sessions. They're now streamed through, and usage is metered when the stream ends.
 
@@ -48,5 +48,6 @@ It caught one real bug: SSE responses were buffered until the upstream closed, w
 
 - Only the HTTP transports pass through, not stdio.
 - Only the tool name is inspected, not its arguments.
-- An SSE stream is metered from its last `data:` event that has `usage`. A stream without one isn't metered, though the per-request reservation still applies while it runs.
+- An SSE stream is metered from the `usage` fields of its `data:` events. A stream without one isn't metered, though the per-request reservation still applies while it runs.
+- An upstream with `tool_scopes` only accepts bodies that are a single JSON object with unambiguous `jsonrpc`, `method`, `id`, `params` and `params.name` fields; anything else gets `400`. Don't mix it with file uploads or other non-JSON endpoints.
 - JSON-RPC batches are rejected with `400`. Scopes are checked per call, so a batch could otherwise run tools under the upstream's broader scope.

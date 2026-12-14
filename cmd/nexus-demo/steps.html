@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nexus step by step</title>
+<style>
+  :root {
+    --bg:#f5f6f4; --panel:#fff; --ink:#1c2421; --soft:#5d6965; --line:#d9dedb;
+    --accent:#0f6b5c; --ok:#13733f; --ok-bg:#e1f2e7; --bad:#ac2b1f; --bad-bg:#fbe6e2;
+    --token:#1b4f9c; --token-bg:#e0eafa; --key:#7d4e00; --key-bg:#fcecc6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#131816; --panel:#1b2220; --ink:#e5eae7; --soft:#9aa8a2; --line:#313b37;
+      --accent:#5cc4ae; --ok:#7dd3a0; --ok-bg:#173626; --bad:#f39a8d; --bad-bg:#43201b;
+      --token:#a3c5fa; --token-bg:#1d3150; --key:#f3ca78; --key-bg:#453310;
+    }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 system-ui, sans-serif; }
+  .app { display:grid; grid-template-columns:270px minmax(0,1fr); min-height:100vh; }
+  nav { border-right:1px solid var(--line); padding:24px 14px; position:sticky; top:0; height:100vh; overflow:auto; }
+  nav h1 { font-size:1.1rem; margin:0 10px 16px; }
+  nav ol { list-style:none; margin:0; padding:0; }
+  button { font:inherit; color:inherit; cursor:pointer; }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  nav li button { width:100%; text-align:left; border:0; background:none; padding:8px 10px; border-radius:6px; display:flex; gap:10px; }
+  nav li button:hover { background:var(--panel); }
+  nav li button[aria-current] { background:var(--panel); font-weight:600; box-shadow:inset 3px 0 var(--accent); }
+  nav li span { color:var(--soft); min-width:1.1em; font-variant-numeric:tabular-nums; }
+  nav li .done { color:var(--ok); }
+  #reset { margin:16px 10px 0; border:0; background:none; padding:0; color:var(--soft); text-decoration:underline; font-size:.88rem; }
+  .back { display:block; margin:10px 10px 0; color:var(--soft); font-size:.88rem; }
+  main { padding:32px clamp(16px,4vw,48px) 64px; max-width:1240px; }
+  h2 { font-size:1.65rem; line-height:1.25; margin:0 0 10px; text-wrap:balance; }
+  .lead { max-width:68ch; margin:0 0 20px; }
+  .actions { display:flex; gap:10px; margin-bottom:26px; }
+  .actions button { border:1px solid var(--line); background:var(--panel); border-radius:6px; padding:9px 18px; }
+  .actions .primary { background:var(--accent); border-color:var(--accent); color:var(--bg); font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  .ex { background:var(--panel); border:1px solid var(--line); border-radius:8px; margin-bottom:16px; overflow:hidden; }
+  .ex > header { display:flex; gap:12px; align-items:baseline; justify-content:space-between; padding:12px 16px; border-bottom:1px solid var(--line); }
+  .ex h3 { font-size:1rem; margin:0; }
+  .status { white-space:nowrap; font-weight:600; font-size:.85rem; padding:2px 9px; border-radius:4px; }
+  .ok { color:var(--ok); background:var(--ok-bg); }
+  .bad { color:var(--bad); background:var(--bad-bg); }
+  .lanes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .lanes.two { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .lane { padding:14px 16px; min-width:0; }
+  .lane + .lane { border-left:1px solid var(--line); }
+  h4 { margin:0 0 8px; font-size:.85rem; color:var(--soft); font-weight:600; }
+  pre { margin:0; font:12.5px/1.6 ui-monospace, Menlo, monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+  pre + h4 { margin-top:14px; }
+  mark { border-radius:3px; padding:1px 4px; color:var(--token); background:var(--token-bg); }
+  mark.key { color:var(--key); background:var(--key-bg); }
+  mark.diff { color:var(--bad); background:var(--bad-bg); }
+  .checks { list-style:none; margin:0; padding:0; font-size:.92rem; }
+  .checks li { padding:3px 0 3px 24px; position:relative; }
+  .checks li::before { position:absolute; left:2px; font-weight:700; }
+  .checks .pass::before { content:"✓"; color:var(--ok); }
+  .checks .fail::before { content:"✕"; color:var(--bad); }
+  .checks .fail { font-weight:600; }
+  .checks .skip { color:var(--soft); }
+  .checks .skip::before { content:"–"; }
+  .why { margin:10px 0 0; font-size:.85rem; color:var(--bad); overflow-wrap:anywhere; }
+  .nothing { color:var(--soft); margin:0; }
+  details { border-top:1px solid var(--line); padding:10px 16px; }
+  summary { cursor:pointer; font-size:.88rem; color:var(--soft); }
+  details pre { margin-top:10px; }
+  .learned { border-left:3px solid var(--accent); padding:2px 0 2px 16px; max-width:68ch; margin-top:24px; }
+  .learned p { margin:4px 0 0; }
+  .legend { font-size:.88rem; color:var(--soft); margin:0 0 14px; }
+  .error { color:var(--bad); white-space:pre-wrap; }
+  @media (max-width:860px) {
+    .app { grid-template-columns:minmax(0,1fr); }
+    nav { position:static; height:auto; border-right:0; border-bottom:1px solid var(--line); }
+    .lanes, .lanes.two { grid-template-columns:minmax(0,1fr); }
+    .lane + .lane { border-left:0; border-top:1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <nav aria-label="Steps">
+    <h1>Nexus step by step</h1>
+    <ol id="steps"></ol>
+    <button id="reset">Start over</button>
+    <a class="back" href="/">Back to the story</a>
+  </nav>
+  <main>
+    <h2 id="title"></h2>
+    <p class="lead" id="lead"></p>
+    <div class="actions">
+      <button class="primary" id="run">Run this step</button>
+      <button id="next">Next step</button>
+    </div>
+    <div id="out" aria-live="polite"></div>
+  </main>
+</div>
+<script>
+const STEPS = [
+  { id:'no-token', name:'No identity', title:'What happens when an agent does not identify itself?',
+    lead:'The gateway sits between the agent and the API. Here the agent sends a request without a token. Check the last column: what reaches the API?',
+    learned:'Nothing gets through without an identity. The API never sees the attempt, but the ledger records it.' },
+  { id:'token', name:'Getting a token', title:'The agent gets a temporary identity',
+    lead:'The agent has its own secret, which it exchanges for a signed token. The token states who the agent is, which task it is working on, what it may do and when it expires.',
+    learned:'The token expires after 5 minutes and is tied to a single task. The gateway signs it, so the agent cannot grant itself extra permissions.' },
+  { id:'key', name:'The real API key', title:'How does the agent call the API without having its key?',
+    lead:'Compare the “Authorization” header in the request with the one the API receives. The agent sends its token, and the API gets something else.',
+    learned:'The gateway removes the token and adds the real key. The agent never sees the key, and the API never sees the agent\'s token.' },
+  { id:'tools', name:'Tool permissions', title:'It can read email but not delete it',
+    lead:'Both requests go to the same server with the same token. Only the tool being called is different.',
+    learned:'The gateway reads the tool name from the request and requires a separate permission for each tool. The refused request never reaches the server.' },
+  { id:'trick', name:'Ambiguous requests', title:'One tool name hidden behind another',
+    lead:'The agent sends two names: “name” and “Name”. Some programs read the first, others the second, so the gateway could approve read_email while the server runs delete_email.',
+    learned:'If a request can be read in two ways, the gateway does not guess. It refuses it.' },
+  { id:'revoke', name:'Stolen token', title:'How do you block a single token?',
+    lead:'Anyone holding a token can use it until it expires. If you learn that one was stolen, you revoke it by its unique ID (jti).',
+    learned:'Only the stolen token is blocked. The agent can request another and carry on working.' },
+  { id:'suspend', name:'Emergency stop', title:'How do you stop an agent completely?',
+    lead:'If the agent itself misbehaves, the operator suspends it. This blocks its existing tokens and stops it from getting new ones.',
+    learned:'Suspension takes effect immediately and survives a restart, because it is recorded in the ledger.' },
+  { id:'budget', name:'Budget', title:'An agent stuck in a loop',
+    lead:'This agent may spend $0.05 per day, and each call costs $0.01. It makes six calls in a row.',
+    learned:'The sixth call is blocked before it reaches the API, so it costs nothing. If you run this step again, every call is refused: the budget is spent until tomorrow.' },
+  { id:'audit', name:'Audit ledger', title:'Can someone hide what happened?',
+    lead:'The agent is refused, and the refusal is recorded. Someone with access to the file then tries, in two ways, to change it to “allowed”.',
+    learned:'The hash chain catches the first edit. The second rebuilds the chain correctly but not the signature, which needs a separate key. This demo signs every record. By default, the gateway signs every 100 records or 60 seconds.' },
+];
+const REAL_KEY = /sk-REAL-KEY-demo/;
+const JWT = /eyJ[\w-]+\.[\w-]+\.[\w-]+/;
+const ADMIN = /\b[0-9a-f]{64}\b/;
+const $ = id => document.getElementById(id);
+const results = {};
+let current = 0, busy = false;
+
+function el(tag, cls, ...children) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...children);
+  return e;
+}
+
+// Colours and shortens tokens and keys. Builds nodes, never HTML.
+function rich(text) {
+  const out = document.createDocumentFragment();
+  const re = new RegExp([REAL_KEY, JWT].map(r => r.source).join('|'), 'g');
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    out.append(text.slice(last, m.index));
+    out.append(REAL_KEY.test(m[0]) ? el('mark', 'key', m[0]) : el('mark', '', m[0].slice(0, 12) + '…' + m[0].slice(-6)));
+    last = m.index + m[0].length;
+  }
+  out.append(text.slice(last));
+  return out;
+}
+
+function pretty(text) {
+  try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
+}
+
+function messageText(m) {
+  const lines = [m.method + ' ' + m.path];
+  for (const [k, v] of Object.entries(m.headers)) {
+    lines.push(k + ': ' + v.replace(ADMIN, '(admin token)'));
+  }
+  // Bodies are shown as sent: JSON.parse would hide duplicate fields.
+  return lines.join('\n') + (m.body ? '\n\n' + m.body : '');
+}
+
+function claimsOf(text) {
+  const m = text.match(JWT);
+  if (!m) return null;
+  const b = m[0].split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+  const c = JSON.parse(atob(b));
+  return 'agent:       ' + c.nexus_agent_id + '\ntask:        ' + c.nexus_task_id +
+    '\npermissions: ' + c.nexus_scopes.join(', ') + '\nexpires:     in ' + Math.round((c.exp - c.iat) / 60) + ' minutes\njti:         ' + c.jti;
+}
+
+// The gateway checks in this order and stops at the first failure.
+const CHECKS = ['Request is unambiguous', 'Identity and permissions', 'Budget', 'Recorded in the ledger', 'Sent to the API'];
+const FAILS_AT = { 400:0, 401:1, 429:2, 503:3, 502:4 };
+function checks(ex) {
+  const failed = ex.status in FAILS_AT ? FAILS_AT[ex.status] : CHECKS.length;
+  const ul = el('ul', 'checks');
+  const refused = (ex.ledger || []).some(r => r.event === 'request_rejected');
+  CHECKS.forEach((c, i) => {
+    if (i === 3 && refused) ul.append(el('li', 'pass', 'Refusal recorded in the ledger'));
+    else ul.append(el('li', i < failed ? 'pass' : i === failed ? 'fail' : 'skip', c));
+  });
+  const box = el('div', '', ul);
+  const reason = (ex.ledger || []).map(r => r.reason).find(Boolean);
+  if (reason) box.append(el('p', 'why', reason));
+  return box;
+}
+
+function diffPre(rec, other) {
+  const pre = el('pre');
+  for (const k of ['seq', 'event', 'tool', 'decision', 'prev_hash', 'hash']) {
+    if (!(k in rec)) continue;
+    let v = String(rec[k]);
+    if (k.endsWith('hash')) v = v.slice(0, 16) + '…';
+    pre.append(k + ': ', rec[k] !== other[k] ? el('mark', 'diff', v) : v, '\n');
+  }
+  return pre;
+}
+
+function card(ex) {
+  const head = el('header', '', el('h3', '', ex.title));
+  const box = el('section', 'ex', head);
+  if (ex.before) {
+    box.append(el('div', 'lanes two',
+      el('div', 'lane', el('h4', '', 'Original record'), diffPre(ex.before, ex.after)),
+      el('div', 'lane', el('h4', '', 'After the edit'), diffPre(ex.after, ex.before))));
+    return box;
+  }
+  const good = ex.status < 400;
+  const verify = ex.request.path.endsWith('/verify');
+  const verdict = verify ? (good ? 'intact' : 'tampering detected') : (good ? 'accepted' : 'refused');
+  head.append(el('span', 'status ' + (good ? 'ok' : 'bad'), ex.status + ' ' + verdict));
+
+  const proxied = ex.request.path.startsWith('/v1/');
+  const left = el('div', 'lane', el('h4', '', 'Request'), el('pre', '', rich(messageText(ex.request))));
+  if (!proxied) {
+    const right = el('div', 'lane', el('h4', '', 'Response'));
+    const claims = claimsOf(ex.response);
+    right.append(el('pre', '', rich(pretty(ex.response))));
+    if (claims) right.append(el('h4', '', 'What the token says'), el('pre', '', claims));
+    box.append(el('div', 'lanes two', left, right));
+  } else {
+    left.append(el('h4', '', 'Response'), el('pre', '', rich(pretty(ex.response))));
+    const up = el('div', 'lane', el('h4', '', 'What the API receives'));
+    up.append(ex.upstream ? el('pre', '', rich(messageText(ex.upstream))) : el('p', 'nothing', 'Nothing. The request stopped at the gateway.'));
+    box.append(el('div', 'lanes', left, el('div', 'lane', el('h4', '', 'Gateway checks'), checks(ex)), up));
+  }
+  if (ex.ledger?.length) {
+    const n = ex.ledger.length;
+    const d = el('details', '', el('summary', '', n === 1 ? '1 new ledger record' : n + ' new ledger records'));
+    for (const r of ex.ledger) d.append(el('pre', '', JSON.stringify(r, null, 2)));
+    box.append(d);
+  }
+  return box;
+}
+
+function render() {
+  const s = STEPS[current];
+  $('title').textContent = s.title;
+  $('lead').textContent = s.lead;
+  $('run').textContent = busy ? 'Running…' : results[s.id] ? 'Run again' : 'Run this step';
+  $('run').disabled = $('reset').disabled = busy;
+  $('next').disabled = busy;
+  $('next').hidden = current === STEPS.length - 1;
+
+  $('steps').replaceChildren(...STEPS.map((st, i) => {
+    const done = results[st.id] && !results[st.id].error;
+    const b = el('button', '', el('span', done ? 'done' : '', done ? '✓' : String(i + 1)), st.name);
+    if (i === current) b.setAttribute('aria-current', 'step');
+    b.disabled = busy;
+    b.onclick = () => go(i);
+    return el('li', '', b);
+  }));
+
+  const r = results[s.id];
+  $('out').replaceChildren();
+  if (!r) return;
+  if (r.error) { $('out').append(el('p', 'error', 'This step failed: ' + r.error)); return; }
+  $('out').append(el('p', 'legend', el('mark', '', 'agent token'), ' ', el('mark', 'key', 'real API key')));
+  $('out').append(...r.map(card), el('div', 'learned', el('strong', '', 'What this shows'), el('p', '', s.learned)));
+}
+
+function go(i) { current = i; render(); scrollTo(0, 0); }
+
+async function post(path) {
+  const res = await fetch(path, { method:'POST' });
+  if (!res.ok) throw new Error(await res.text());
+  return res;
+}
+
+async function locked(work) {
+  if (busy) return;
+  busy = true; render();
+  try { await work(); } finally { busy = false; render(); }
+}
+
+$('run').onclick = () => locked(async () => {
+  const id = STEPS[current].id;
+  try { results[id] = await (await post('/run/' + id)).json(); } catch (e) { results[id] = { error:e.message }; }
+});
+$('next').onclick = () => go(current + 1);
+$('reset').onclick = () => locked(async () => {
+  try {
+    await post('/reset');
+    for (const k of Object.keys(results)) delete results[k];
+    current = 0;
+  } catch (e) { results[STEPS[current].id] = { error:e.message }; }
+});
+render();
+</script>
+</body>
+</html>

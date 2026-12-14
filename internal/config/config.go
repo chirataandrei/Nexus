@@ -8,22 +8,6 @@ import (
 	"time"
 )
 
-// Upstream is a destination the gateway routes to by path prefix.
-type Upstream struct {
-	Name        string `json:"name"`
-	PathPrefix  string `json:"path_prefix"`
-	TargetURL   string `json:"target_url"`
-	StripPrefix bool   `json:"strip_prefix"`
-	// RequiredScope, if set, must be present in the caller's token.
-	RequiredScope string `json:"required_scope,omitempty"`
-	// PricePerThousandTokensUSD is used by FinOps to price the "usage"
-	// reported by the upstream. 0 means the upstream isn't billed.
-	PricePerThousandTokensUSD float64 `json:"price_per_1k_tokens_usd,omitempty"`
-	// ToolScopes maps an MCP tool name to the scope it requires. For a
-	// tools/call on a listed tool it replaces RequiredScope.
-	ToolScopes map[string]string `json:"tool_scopes,omitempty"`
-}
-
 type Config struct {
 	ListenAddr               string     `json:"listen_addr"`
 	Upstreams                []Upstream `json:"upstreams"`
@@ -70,45 +54,6 @@ type Config struct {
 	MaxPromptExcerptBytes int `json:"max_prompt_excerpt_bytes,omitempty"`
 }
 
-func seconds(n int, def time.Duration) time.Duration {
-	if n <= 0 {
-		return def
-	}
-	return time.Duration(n) * time.Second
-}
-
-func (c Config) FailClosed() bool {
-	return c.ComplianceFailClosed == nil || *c.ComplianceFailClosed
-}
-
-func (c Config) ReadHeaderTimeout() time.Duration {
-	return seconds(c.ReadHeaderTimeoutSeconds, 5*time.Second)
-}
-
-func (c Config) ShutdownTimeout() time.Duration {
-	return seconds(c.ShutdownTimeoutSeconds, 10*time.Second)
-}
-
-func (c Config) DefaultTokenTTL() time.Duration {
-	return seconds(c.DefaultTokenTTLSeconds, 5*time.Minute)
-}
-
-// MaxTokenTTL is the fallback for agents without their own max_ttl_seconds.
-func (c Config) MaxTokenTTL() time.Duration {
-	return seconds(c.MaxTokenTTLSeconds, c.DefaultTokenTTL())
-}
-
-func (c Config) AnchorEvery() int {
-	if c.ComplianceAnchorEveryRecords <= 0 {
-		return 100
-	}
-	return c.ComplianceAnchorEveryRecords
-}
-
-func (c Config) AnchorInterval() time.Duration {
-	return seconds(c.ComplianceAnchorIntervalSeconds, time.Minute)
-}
-
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -153,8 +98,8 @@ func (c Config) Validate() error {
 	}
 	seen := make(map[string]bool, len(c.Upstreams))
 	for _, u := range c.Upstreams {
-		if u.Name == "" || u.PathPrefix == "" || u.TargetURL == "" {
-			return fmt.Errorf("config: upstream is missing name, path_prefix or target_url: %+v", u)
+		if err := u.validate(); err != nil {
+			return err
 		}
 		if seen[u.PathPrefix] {
 			return fmt.Errorf("config: duplicate path_prefix: %s", u.PathPrefix)
@@ -162,4 +107,45 @@ func (c Config) Validate() error {
 		seen[u.PathPrefix] = true
 	}
 	return nil
+}
+
+// The getters below fill in the defaults for values left out of the file.
+
+func seconds(n int, def time.Duration) time.Duration {
+	if n <= 0 {
+		return def
+	}
+	return time.Duration(n) * time.Second
+}
+
+func (c Config) FailClosed() bool {
+	return c.ComplianceFailClosed == nil || *c.ComplianceFailClosed
+}
+
+func (c Config) ReadHeaderTimeout() time.Duration {
+	return seconds(c.ReadHeaderTimeoutSeconds, 5*time.Second)
+}
+
+func (c Config) ShutdownTimeout() time.Duration {
+	return seconds(c.ShutdownTimeoutSeconds, 10*time.Second)
+}
+
+func (c Config) DefaultTokenTTL() time.Duration {
+	return seconds(c.DefaultTokenTTLSeconds, 5*time.Minute)
+}
+
+// MaxTokenTTL is the fallback for agents without their own max_ttl_seconds.
+func (c Config) MaxTokenTTL() time.Duration {
+	return seconds(c.MaxTokenTTLSeconds, c.DefaultTokenTTL())
+}
+
+func (c Config) AnchorEvery() int {
+	if c.ComplianceAnchorEveryRecords <= 0 {
+		return 100
+	}
+	return c.ComplianceAnchorEveryRecords
+}
+
+func (c Config) AnchorInterval() time.Duration {
+	return seconds(c.ComplianceAnchorIntervalSeconds, time.Minute)
 }

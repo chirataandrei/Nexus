@@ -13,7 +13,7 @@ import (
 	"nexus-gateway/internal/parser"
 )
 
-// SuspensionChecker is implemented by compliance.SuspensionRegistry.
+// SuspensionChecker is implemented by control.SuspensionRegistry.
 type SuspensionChecker interface {
 	IsSuspended(agentID string) (suspended bool, reason string)
 }
@@ -55,8 +55,9 @@ func (v *SPIFFEValidator) WithRevocations(r *RevocationList) *SPIFFEValidator {
 	return v
 }
 
-// Validate checks the bearer token and, on success, fills the Verified*
-// fields of meta.
+// Validate checks the bearer token. It fills the Verified* fields of meta
+// once the token is known to be genuine, even if the request is then
+// refused: they say who is asking, not that they may.
 func (v *SPIFFEValidator) Validate(_ context.Context, meta *parser.RequestMeta, r *http.Request) error {
 	token, err := bearerToken(r)
 	if err != nil {
@@ -77,24 +78,27 @@ func (v *SPIFFEValidator) Validate(_ context.Context, meta *parser.RequestMeta, 
 		return err
 	}
 
+	if !strings.HasPrefix(claims.Subject, "spiffe://"+v.trustDomain+"/agent/") {
+		return fmt.Errorf("identity: token issued for another trust domain: %s", claims.Subject)
+	}
+
+	// From here on we know who is asking, so a refusal is audited under
+	// their name.
+	meta.SPIFFEID = claims.Subject
+	meta.VerifiedAgentID = claims.AgentID
+	meta.VerifiedTaskID = claims.TaskID
+	meta.VerifiedScopes = claims.Scopes
+	meta.VerifiedJTI = claims.JTI
+
 	if v.revoked != nil && v.revoked.IsRevoked(claims.JTI) {
 		return fmt.Errorf("identity: token %s has been revoked", claims.JTI)
 	}
 	if suspended, reason := v.suspension.IsSuspended(claims.AgentID); suspended {
 		return fmt.Errorf("identity: agent %q is suspended (%s)", claims.AgentID, reason)
 	}
-	if !strings.HasPrefix(claims.Subject, "spiffe://"+v.trustDomain+"/agent/") {
-		return fmt.Errorf("identity: token issued for another trust domain: %s", claims.Subject)
-	}
 	if meta.RequiredScope != "" && !slices.Contains(claims.Scopes, meta.RequiredScope) {
 		return fmt.Errorf("identity: route requires scope %q, token has %v", meta.RequiredScope, claims.Scopes)
 	}
-
-	meta.SPIFFEID = claims.Subject
-	meta.VerifiedAgentID = claims.AgentID
-	meta.VerifiedTaskID = claims.TaskID
-	meta.VerifiedScopes = claims.Scopes
-	meta.VerifiedJTI = claims.JTI
 	return nil
 }
 

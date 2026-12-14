@@ -82,20 +82,6 @@ func (c *Chain) EnableAnchoring(anchorPath string, priv ed25519.PrivateKey, reti
 	return nil
 }
 
-// Verify re-checks the whole ledger file and, if anchoring is on, the
-// signed anchors. It returns how many records and anchors checked out.
-func (c *Chain) Verify() (records int64, anchors int, err error) {
-	records, err = VerifyChain(c.path)
-	c.mu.Lock()
-	a := c.anchor
-	c.mu.Unlock()
-	if err != nil || a == nil {
-		return records, 0, err
-	}
-	verified, err := VerifyAnchors(c.path, a.path, a.keys)
-	return records, len(verified), err
-}
-
 // Anchor signs the current head if anything was appended since the last
 // anchor.
 func (c *Chain) Anchor() error {
@@ -152,67 +138,4 @@ func (c *Chain) anchorLocked() error {
 	// A second copy in the log stream, which usually leaves the box.
 	slog.Info("nexus.compliance.anchor", "event", "ledger_anchored", "seq", an.Seq, "head_hash", an.Hash, "kid", an.KID)
 	return nil
-}
-
-// ReadAnchors returns no anchors and no error for a missing file.
-func ReadAnchors(path string) ([]Anchor, error) {
-	var out []Anchor
-	err := readJSONL(path, func(_ int64, a Anchor) error {
-		out = append(out, a)
-		return nil
-	})
-	return out, err
-}
-
-// VerifyAnchors checks each anchor's signature and link to the previous
-// one, then that the ledger has the anchored hash at each anchored seq.
-func VerifyAnchors(ledgerPath, anchorPath string, keys keystore.PublicKeySet) ([]Anchor, error) {
-	anchors, err := ReadAnchors(anchorPath)
-	if err != nil {
-		return nil, err
-	}
-	if len(anchors) == 0 {
-		return nil, nil
-	}
-
-	prev := genesisHash
-	var lastSeq int64
-	want := make(map[int64]string, len(anchors))
-	for i, a := range anchors {
-		pub, ok := keys[a.KID]
-		if !ok {
-			return nil, fmt.Errorf("anchor %d is signed by unknown key %q", i+1, a.KID)
-		}
-		sig, err := base64.StdEncoding.DecodeString(a.Signature)
-		if err != nil || !ed25519.Verify(pub, a.message(), sig) {
-			return nil, fmt.Errorf("anchor %d (seq %d) has an invalid signature", i+1, a.Seq)
-		}
-		if a.PrevAnchor != prev {
-			return nil, fmt.Errorf("anchor %d (seq %d) does not link to the previous anchor", i+1, a.Seq)
-		}
-		if a.Seq <= lastSeq {
-			return nil, fmt.Errorf("anchor %d has non-increasing sequence %d", i+1, a.Seq)
-		}
-		prev, lastSeq = a.digest(), a.Seq
-		want[a.Seq] = a.Hash
-	}
-
-	var seq int64
-	err = readJSONL(ledgerPath, func(n int64, rec struct {
-		Hash string `json:"hash"`
-	}) error {
-		seq = n
-		if h, ok := want[n]; ok && h != rec.Hash {
-			return fmt.Errorf("ledger record %d does not match its signed anchor", n)
-		}
-		delete(want, n)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(want) > 0 {
-		return nil, fmt.Errorf("ledger has %d records but was anchored up to seq %d (truncated)", seq, lastSeq)
-	}
-	return anchors, nil
 }

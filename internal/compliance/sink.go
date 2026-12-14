@@ -13,7 +13,7 @@ import (
 // package doesn't depend on finops.
 type CostLookup func(agentID string) (spentUSDToday float64)
 
-// Sink is a logging.AuditSink that writes to the chain.
+// Sink is an audit.Sink that writes to the chain.
 type Sink struct {
 	chain           *Chain
 	costLookup      CostLookup
@@ -35,7 +35,7 @@ func NewSink(chain *Chain, costLookup CostLookup, maxExcerptBytes int) *Sink {
 
 // RecordRequest only returns an error when the sink is fail-closed.
 func (s *Sink) RecordRequest(meta *parser.RequestMeta, upstream string) error {
-	rec := s.baseRecord("request_received", meta, upstream)
+	rec := s.baseRecord(EventRequestReceived, meta, upstream)
 	if err := s.append(rec); err != nil && s.failClosed {
 		return err
 	}
@@ -43,7 +43,7 @@ func (s *Sink) RecordRequest(meta *parser.RequestMeta, upstream string) error {
 }
 
 func (s *Sink) RecordResponse(meta *parser.RequestMeta, upstream string, statusCode int, durationMS int64) {
-	rec := s.baseRecord("response_returned", meta, upstream)
+	rec := s.baseRecord(EventResponseReturned, meta, upstream)
 	rec.Decision = decisionForStatus(statusCode)
 	rec.StatusCode = statusCode
 	rec.DurationMS = durationMS
@@ -54,7 +54,7 @@ func (s *Sink) RecordResponse(meta *parser.RequestMeta, upstream string, statusC
 }
 
 func (s *Sink) RecordRejection(meta *parser.RequestMeta, reason string) {
-	rec := s.baseRecord("request_rejected", meta, meta.UpstreamName)
+	rec := s.baseRecord(EventRequestRejected, meta, meta.UpstreamName)
 	rec.Decision = "rejected"
 	rec.Reason = reason
 	_ = s.append(rec)
