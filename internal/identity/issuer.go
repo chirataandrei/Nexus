@@ -10,7 +10,7 @@ import (
 	"nexus-gateway/internal/keystore"
 )
 
-// Issuer signs JWT-SVIDs for one trust domain.
+// Issuer signs tokens for one trust domain.
 type Issuer struct {
 	priv        ed25519.PrivateKey
 	pub         ed25519.PublicKey
@@ -35,9 +35,9 @@ func NewIssuer(trustDomain string, defaultTTL time.Duration, priv ed25519.Privat
 func (iss *Issuer) KeyID() string                { return keystore.KeyID(iss.pub) }
 func (iss *Issuer) PublicKey() ed25519.PublicKey { return iss.pub }
 
-// IssueSVID signs a token with exactly the given scopes. Checking them
+// IssueToken signs a token with exactly the given scopes. Checking them
 // against the agent's allowed scopes is the caller's job.
-func (iss *Issuer) IssueSVID(agentID, taskID string, scopes []string, ttl time.Duration) (string, Claims, error) {
+func (iss *Issuer) IssueToken(agentID, taskID string, scopes []string, ttl time.Duration) (string, Claims, error) {
 	if agentID == "" || taskID == "" {
 		return "", Claims{}, fmt.Errorf("identity: agent_id and task_id are required")
 	}

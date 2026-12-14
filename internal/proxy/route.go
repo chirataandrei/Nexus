@@ -68,11 +68,16 @@ func normalizePrefix(p string) string {
 	return strings.TrimSuffix(p, "/")
 }
 
-// scopeFor returns the scope a token needs: the tool's own if it has one,
-// else the upstream's. tool is empty for anything but a tools/call.
-func (rt *route) scopeFor(tool string) string {
-	if scope, ok := rt.toolScopes[tool]; ok && tool != "" {
-		return scope
+// scopeFor returns the scope a token needs: the tool's own on an upstream
+// with tool scopes, else the upstream's. tool is empty for anything but a
+// tools/call. listed is false for a tool missing from the tool scopes; no
+// token may call it.
+func (rt *route) scopeFor(tool string) (scope string, listed bool) {
+	if tool == "" || len(rt.toolScopes) == 0 {
+		return rt.requiredScope, true
 	}
-	return rt.requiredScope
+	if scope, ok := rt.toolScopes[tool]; ok {
+		return scope, true
+	}
+	return rt.requiredScope, false
 }

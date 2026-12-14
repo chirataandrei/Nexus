@@ -9,7 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"nexus-gateway/internal/audit"
 	"nexus-gateway/internal/config"
+	"nexus-gateway/internal/parser"
 	"nexus-gateway/internal/proxy"
 	"nexus-gateway/internal/usage"
 )
@@ -211,6 +213,62 @@ func TestToolScopes_AmbiguousBodiesAreRefused(t *testing.T) {
 	for _, body := range []string{`{"id":1,"ID":2}`, `not json`} {
 		if code := post("/v1/plain/x", body); code != http.StatusOK {
 			t.Errorf("status %d for %s on an upstream without tool_scopes", code, body)
+		}
+	}
+}
+
+// rejections is an audit.Sink that keeps why requests were refused.
+type rejections struct {
+	audit.Sink
+	reasons []string
+}
+
+func (r *rejections) RecordRejection(_ *parser.RequestMeta, reason string) {
+	r.reasons = append(r.reasons, reason)
+}
+
+// Once an upstream lists its tools, the general scope must not open the
+// others: a new tool, or a listed one spelled differently.
+func TestToolScopes_UnlistedToolIsRefused(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer upstream.Close()
+	mail := config.Upstream{
+		Name: "mail", PathPrefix: "/v1/mail", TargetURL: upstream.URL, RequiredScope: "mail",
+		ToolScopes: map[string]string{"read_email": "read", "delete_email": "delete", "help": "mail"},
+	}
+	plain := config.Upstream{Name: "plain", PathPrefix: "/v1/plain", TargetURL: upstream.URL, RequiredScope: "plain"}
+	validator, sink := &capturingValidator{}, &rejections{Sink: audit.NewStdout()}
+	srv, err := proxy.NewServer(&config.Config{Upstreams: []config.Upstream{mail, plain}}, validator, nil, nil, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(path, tool string) int {
+		rec := httptest.NewRecorder()
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `"}}`
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		return rec.Code
+	}
+
+	for _, tool := range []string{"export_mailbox", "Delete_Email", "delete_email "} {
+		sink.reasons = nil
+		if code := call("/v1/mail/mcp", tool); code != http.StatusForbidden {
+			t.Errorf("%q: status %d, want 403", tool, code)
+		}
+		if len(sink.reasons) != 1 || !strings.Contains(sink.reasons[0], "tool_not_listed") {
+			t.Errorf("%q: audited as %q", tool, sink.reasons)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("%d unlisted calls reached the upstream", n)
+	}
+
+	for _, tc := range []struct{ path, tool, scope string }{
+		{"/v1/mail/mcp", "help", "mail"},       // listed under the general scope
+		{"/v1/plain/mcp", "anything", "plain"}, // no tool_scopes, so no list
+	} {
+		if code := call(tc.path, tc.tool); code != http.StatusOK || validator.lastRequiredScope != tc.scope {
+			t.Errorf("%s: status %d, scope %q, want 200 and %q", tc.tool, code, validator.lastRequiredScope, tc.scope)
 		}
 	}
 }

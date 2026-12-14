@@ -41,9 +41,9 @@ func TestSPIFFEValidator_AcceptsValidToken(t *testing.T) {
 	iss := newTestIssuer(t, "nexus.trust")
 	v := identity.NewSPIFFEValidator(iss.PublicKey(), "nexus.trust", nil)
 
-	token, _, err := iss.IssueSVID("agent-1", "task-1", []string{"llm:openai:invoke"}, time.Minute)
+	token, _, err := iss.IssueToken("agent-1", "task-1", []string{"llm:openai:invoke"}, time.Minute)
 	if err != nil {
-		t.Fatalf("IssueSVID failed: %v", err)
+		t.Fatalf("IssueToken failed: %v", err)
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/openai/models", nil)
@@ -77,9 +77,9 @@ func TestSPIFFEValidator_RejectsInsufficientScope(t *testing.T) {
 	iss := newTestIssuer(t, "nexus.trust")
 	v := identity.NewSPIFFEValidator(iss.PublicKey(), "nexus.trust", nil)
 
-	token, _, err := iss.IssueSVID("agent-1", "task-1", []string{"tools:internal:invoke"}, time.Minute)
+	token, _, err := iss.IssueToken("agent-1", "task-1", []string{"tools:internal:invoke"}, time.Minute)
 	if err != nil {
-		t.Fatalf("IssueSVID failed: %v", err)
+		t.Fatalf("IssueToken failed: %v", err)
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/openai/models", nil)
@@ -96,9 +96,9 @@ func TestSPIFFEValidator_RejectsWrongTrustDomain(t *testing.T) {
 	// The gateway's validator only accepts "nexus.trust".
 	v := identity.NewSPIFFEValidator(iss.PublicKey(), "nexus.trust", nil)
 
-	token, _, err := iss.IssueSVID("agent-1", "task-1", []string{"llm:openai:invoke"}, time.Minute)
+	token, _, err := iss.IssueToken("agent-1", "task-1", []string{"llm:openai:invoke"}, time.Minute)
 	if err != nil {
-		t.Fatalf("IssueSVID failed: %v", err)
+		t.Fatalf("IssueToken failed: %v", err)
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/openai/models", nil)
@@ -124,9 +124,9 @@ func TestSPIFFEValidator_RejectsSuspendedAgent(t *testing.T) {
 	suspension := fakeSuspensionChecker{suspendedAgents: map[string]string{"agent-1": "abnormal behavior"}}
 	v := identity.NewSPIFFEValidator(iss.PublicKey(), "nexus.trust", suspension)
 
-	token, _, err := iss.IssueSVID("agent-1", "task-1", []string{"llm:openai:invoke"}, time.Minute)
+	token, _, err := iss.IssueToken("agent-1", "task-1", []string{"llm:openai:invoke"}, time.Minute)
 	if err != nil {
-		t.Fatalf("IssueSVID failed: %v", err)
+		t.Fatalf("IssueToken failed: %v", err)
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/openai/models", nil)
@@ -143,9 +143,9 @@ func TestSPIFFEValidator_AllowsNonSuspendedAgentWithSuspensionCheckerConfigured(
 	suspension := fakeSuspensionChecker{suspendedAgents: map[string]string{"other-agent": "reason"}}
 	v := identity.NewSPIFFEValidator(iss.PublicKey(), "nexus.trust", suspension)
 
-	token, _, err := iss.IssueSVID("agent-1", "task-1", []string{"llm:openai:invoke"}, time.Minute)
+	token, _, err := iss.IssueToken("agent-1", "task-1", []string{"llm:openai:invoke"}, time.Minute)
 	if err != nil {
-		t.Fatalf("IssueSVID failed: %v", err)
+		t.Fatalf("IssueToken failed: %v", err)
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/openai/models", nil)
@@ -161,9 +161,9 @@ func TestSPIFFEValidator_RejectsExpiredToken(t *testing.T) {
 	iss := newTestIssuer(t, "nexus.trust")
 	v := identity.NewSPIFFEValidator(iss.PublicKey(), "nexus.trust", nil)
 
-	token, _, err := iss.IssueSVID("agent-1", "task-1", nil, time.Nanosecond)
+	token, _, err := iss.IssueToken("agent-1", "task-1", nil, time.Nanosecond)
 	if err != nil {
-		t.Fatalf("IssueSVID failed: %v", err)
+		t.Fatalf("IssueToken failed: %v", err)
 	}
 	time.Sleep(10 * time.Millisecond)
 
@@ -179,7 +179,7 @@ func TestSPIFFEValidator_RejectsExpiredToken(t *testing.T) {
 func TestValidatorPopulatesJTI(t *testing.T) {
 	iss := newTestIssuer(t, "nexus.trust")
 	v := identity.NewSPIFFEValidator(iss.PublicKey(), "nexus.trust", nil)
-	tok, claims, _ := iss.IssueSVID("a", "t", nil, time.Minute)
+	tok, claims, _ := iss.IssueToken("a", "t", nil, time.Minute)
 	req := bearerReq(tok)
 	meta := metaFor(req, "")
 	if err := v.Validate(context.Background(), meta, req); err != nil || meta.VerifiedJTI != claims.JTI {
@@ -194,7 +194,7 @@ func TestKeyRotation_PersistedKeySurvivesRestartAndRetiredKeyStillVerifies(t *te
 	// "Process 1" issues a token with the persisted key.
 	priv1, _, _ := keystore.LoadOrCreate(keyPath)
 	iss1, _ := identity.NewIssuer("nexus.trust", time.Minute, priv1)
-	tok, _, _ := iss1.IssueSVID("agent-1", "task-1", nil, time.Minute)
+	tok, _, _ := iss1.IssueToken("agent-1", "task-1", nil, time.Minute)
 	if identity.TokenKeyID(tok) != iss1.KeyID() || iss1.KeyID() == "" {
 		t.Fatalf("token kid = %q, want %q", identity.TokenKeyID(tok), iss1.KeyID())
 	}
@@ -226,7 +226,7 @@ func TestKeyRotation_PersistedKeySurvivesRestartAndRetiredKeyStillVerifies(t *te
 	if err := vNew.Validate(context.Background(), metaFor(req, ""), req); err != nil {
 		t.Fatalf("old token must verify via the retired key: %v", err)
 	}
-	tokNew, _, _ := issNew.IssueSVID("agent-1", "task-1", nil, time.Minute)
+	tokNew, _, _ := issNew.IssueToken("agent-1", "task-1", nil, time.Minute)
 	req = bearerReq(tokNew)
 	if err := vNew.Validate(context.Background(), metaFor(req, ""), req); err != nil {
 		t.Errorf("new key's tokens must verify: %v", err)
@@ -240,7 +240,7 @@ func TestKidCannotSelectAForgedKey(t *testing.T) {
 	// derives kid from the signing key, so forge by signing with another
 	// issuer: kid is unknown -> rejected; signature wouldn't match anyway.
 	other := newTestIssuer(t, "nexus.trust")
-	tok, _, _ := other.IssueSVID("agent-1", "task-1", nil, time.Minute)
+	tok, _, _ := other.IssueToken("agent-1", "task-1", nil, time.Minute)
 	req := bearerReq(tok)
 	if err := v.Validate(context.Background(), metaFor(req, ""), req); err == nil {
 		t.Fatal("a token from a foreign key must be rejected")
@@ -264,7 +264,7 @@ func TestValidator_RefusalsNameTheAgent(t *testing.T) {
 		return meta.VerifiedAgentID
 	}
 
-	token, claims, _ := iss.IssueSVID("agent-1", "task-1", []string{"read"}, time.Minute)
+	token, claims, _ := iss.IssueToken("agent-1", "task-1", []string{"read"}, time.Minute)
 	if got := refused(token, "delete"); got != "agent-1" {
 		t.Errorf("missing scope: audited as %q, want agent-1", got)
 	}
@@ -272,7 +272,7 @@ func TestValidator_RefusalsNameTheAgent(t *testing.T) {
 	if got := refused(token, "read"); got != "agent-1" {
 		t.Errorf("revoked token: audited as %q, want agent-1", got)
 	}
-	forged, _, _ := newTestIssuer(t, "nexus.trust").IssueSVID("agent-1", "task-1", []string{"read"}, time.Minute)
+	forged, _, _ := newTestIssuer(t, "nexus.trust").IssueToken("agent-1", "task-1", []string{"read"}, time.Minute)
 	if got := refused(forged, "read"); got != "" {
 		t.Errorf("a forged token must not be pinned on %q", got)
 	}

@@ -13,7 +13,7 @@ func TestRevokedTokenIsRejectedImmediately(t *testing.T) {
 	rl := identity.NewRevocationList()
 	v := identity.NewSPIFFEValidator(iss.PublicKey(), "nexus.trust", nil).WithRevocations(rl)
 
-	tok, claims, _ := iss.IssueSVID("agent-1", "task-1", []string{"s"}, time.Minute)
+	tok, claims, _ := iss.IssueToken("agent-1", "task-1", []string{"s"}, time.Minute)
 	req := bearerReq(tok)
 	if err := v.Validate(context.Background(), metaFor(req, ""), req); err != nil {
 		t.Fatalf("token should be valid before revocation: %v", err)
@@ -26,7 +26,7 @@ func TestRevokedTokenIsRejectedImmediately(t *testing.T) {
 	}
 
 	// A different token for the same agent is unaffected.
-	tok2, _, _ := iss.IssueSVID("agent-1", "task-1", []string{"s"}, time.Minute)
+	tok2, _, _ := iss.IssueToken("agent-1", "task-1", []string{"s"}, time.Minute)
 	req = bearerReq(tok2)
 	if err := v.Validate(context.Background(), metaFor(req, ""), req); err != nil {
 		t.Errorf("revocation must be per-jti, got: %v", err)

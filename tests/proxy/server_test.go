@@ -153,38 +153,6 @@ func TestServer_ToolScopeOverridesUpstreamRequiredScope(t *testing.T) {
 	}
 }
 
-func TestServer_FallsBackToUpstreamScopeForUnknownTool(t *testing.T) {
-	upstream := newMockUpstream(t)
-	defer upstream.Close()
-
-	cfg := &config.Config{
-		ListenAddr: ":0",
-		Upstreams: []config.Upstream{
-			{
-				Name:          "internal-tools",
-				PathPrefix:    "/v1/internal",
-				TargetURL:     upstream.URL,
-				RequiredScope: "tools:internal:invoke",
-				ToolScopes:    map[string]string{"send_email": "tools:email:send"},
-			},
-		},
-	}
-	validator := &capturingValidator{}
-	srv, err := proxy.NewServer(cfg, validator, nil, nil, nil)
-	if err != nil {
-		t.Fatalf("NewServer failed: %v", err)
-	}
-
-	body := `{"jsonrpc":"2.0","method":"tools/call","id":"1","params":{"name":"unknown_tool"}}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/internal/mcp", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-
-	if validator.lastRequiredScope != "tools:internal:invoke" {
-		t.Errorf("RequiredScope = %q, want fallback to the upstream's generic scope", validator.lastRequiredScope)
-	}
-}
-
 type recordedSpend struct {
 	meta         *parser.RequestMeta
 	upstreamName string

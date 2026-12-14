@@ -33,7 +33,7 @@ func main() {
 	)
 
 	req, _ := http.NewRequest(http.MethodPost, "https://nexus.your-company.com/v1/openai/chat/completions", nil)
-	resp, err := client.Do(req) // automatically attaches a valid JWT-SVID
+	resp, err := client.Do(req) // automatically attaches a valid token
 	if err != nil {
 		panic(err)
 	}
@@ -71,7 +71,7 @@ openaiClient := openai.NewClient(
 | `WithScopes(scopes...)` | Explicitly requests a subset of scopes (must be a subset of the agent's `allowed_scopes` in Nexus). |
 | `WithTTL(d)` | Requests a specific token TTL (still capped by the server's policy). |
 | `WithHTTPClient(c)` | Uses a custom base `*http.Client` (timeouts, proxy, etc.). |
-| `client.Token(ctx)` | Returns a valid JWT-SVID, from cache or freshly refreshed. |
+| `client.Token(ctx)` | Returns a valid token, from cache or freshly refreshed. |
 | `client.Do(req)` | Executes an HTTP request through Nexus with the token attached. |
 | `client.HTTPClient()` | Returns a drop-in `*http.Client` with automatic token attachment. |
 
